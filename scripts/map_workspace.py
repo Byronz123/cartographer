@@ -1491,6 +1491,32 @@ def _name_key(name):
     return (name.lower(), name)
 
 
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _is_dir_link(entry):
+    """Symlinks and Windows junctions are listed but never descended (loops!).
+
+    `DirEntry.is_symlink()` is False for junctions before Python 3.12, so on Windows
+    a reparse point counts as a link when it resolves as one (`os.readlink`). Other
+    reparse points, such as OneDrive placeholders, are normal folders.
+    """
+    try:
+        if entry.is_symlink():
+            return True
+        if os.name == "nt":
+            st = entry.stat(follow_symlinks=False)
+            if getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+                try:
+                    os.readlink(entry.path)
+                    return True
+                except (OSError, ValueError):
+                    return False
+    except OSError:
+        return True
+    return False
+
+
 def walk(root, depth, gitignore, sigs=None):
     """Return (entries, stats). entries = [(rel_dir_posix, level, files)].
 
@@ -1548,10 +1574,7 @@ def walk(root, depth, gitignore, sigs=None):
         # Depth-first, pre-order, in sorted order: push children reversed.
         for d in reversed(kept_dirs):
             entry = dir_entries[d]
-            try:
-                if entry.is_symlink():
-                    continue
-            except OSError:
+            if _is_dir_link(entry):
                 continue
             child = f"{rel_posix}/{d}" if level else d
             stack.append((child, entry.path, level + 1))

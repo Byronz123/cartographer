@@ -51,6 +51,49 @@ class TestMapRegressions(TempProject):
         self.assertIn("--depth must be >= 0", err)
 
 
+class TestWalkRobustness(TempProject):
+    def make_loop(self):
+        """a/back -> project root: a junction on Windows, a symlink elsewhere."""
+        import os
+        import subprocess
+        self.write("a/m.py", "def f(): pass\n")
+        link = self.root / "a" / "back"
+        if os.name == "nt":
+            res = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.root)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if res.returncode != 0:
+                self.skipTest("cannot create a junction here")
+        else:
+            try:
+                os.symlink(self.root, link, target_is_directory=True)
+            except OSError:
+                self.skipTest("cannot create a symlink here")
+
+    def test_directory_links_are_never_descended(self):
+        self.make_loop()
+        _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--engine", "python", "--depth", "60"])
+        self.assertIn("**Stats:** 1 files, 2 dirs scanned", out)
+        self.assertEqual(out.count("def f()"), 1)
+
+    def test_hostile_files_do_not_crash_or_hang(self):
+        import time
+        parts = [f"var a{i}=function(b,c){{return b.replace(/[{{}}()]/g,'')+c}};class K{i}{{m(x){{return x}}}};"
+                 for i in range(6000)]
+        self.write("bundle.min.js", "".join(parts)[:400_000])
+        (self.root / "utf16.py").write_bytes("def f():\n    return 1\n".encode("utf-16"))
+        (self.root / "blob").write_bytes(bytes(range(256)) * 50)
+        (self.root / "nul.js").write_bytes(b"export function x() {}\x00\x00garbage\n")
+        self.write("unbalanced.ts", "export function a() {\n" + "  if (x) {\n" * 2000 + "export function b() {}\n")
+        started = time.perf_counter()
+        code, out, err = run_main(map_workspace, ["--path", str(self.root), "--engine", "python"])
+        self.assertLess(time.perf_counter() - started, 20)
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("export function x() [L1]", out)
+        self.assertIn("export function b() [L2002]", out)
+        self.assertIn("utf16.py", out)
+
+
 class TestCheckpointRegressions(TempProject):
     def cm(self, *args):
         return run_main(checkpoint_manager, list(args) + ["--path", str(self.root)])
