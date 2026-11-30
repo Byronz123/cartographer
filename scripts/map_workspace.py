@@ -598,6 +598,35 @@ REGEX_RULES.update({
 })
 CHAR_LITERAL_LANGS = {"rs", "go", "java", "cs", "kt", "swift"}
 _CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
+# Import statements of the Lang2 languages. Each match becomes one import string; PHP
+# and Ruby get a kind prefix so resolution knows what it is looking at.
+IMPORT_PATTERNS = {
+    "java": re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;", re.M),
+    "kt": re.compile(r"^\s*import\s+([\w.]+(?:\.\*)?)(?:\s+as\s+\w+)?\s*;?[ \t]*$", re.M),
+    "cs": re.compile(r"^\s*(?:global\s+)?using\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;", re.M),
+    "php": re.compile(r"^\s*(?:use\s+([A-Za-z_\\][\w\\]*)(?:\s+as\s+\w+)?\s*;"
+                      r"|(?:require|include)(?:_once)?\s*\(?\s*(?:__DIR__\s*\.\s*)?['\"]([^'\"]+)['\"])", re.M),
+    "rb": re.compile(r"^\s*(require_relative|require)\s*\(?\s*['\"]([^'\"]+)['\"]", re.M),
+}
+
+
+def extract_lang2_imports(text, lang):
+    pattern = IMPORT_PATTERNS.get(lang)
+    if pattern is None:
+        return []
+    out = []
+    for m in pattern.finditer(text):
+        if lang == "php":
+            spec = f"use:{m.group(1).lstrip(chr(92))}" if m.group(1) else f"file:{m.group(2)}"
+        elif lang == "rb":
+            spec = f"{'rel' if m.group(1) == 'require_relative' else 'req'}:{m.group(2)}"
+        else:
+            spec = m.group(1)
+        if spec not in out:
+            out.append(spec)
+    return out
+
+
 MAIN_PATTERNS = {
     "java": re.compile(r"\bstatic\s+void\s+main\s*\("),
     "cs": re.compile(r"\bstatic\s+(?:async\s+)?(?:void|int|Task(?:<int>)?)\s+Main\s*\("),
@@ -1088,8 +1117,10 @@ def analyze(path, rel):
             )
         elif lang == "rs":
             info["main"] = bool(re.search(r"^\s*fn\s+main\s*\(", text, re.M))
-        elif lang in MAIN_PATTERNS:
-            info["main"] = bool(MAIN_PATTERNS[lang].search(text))
+        else:
+            info["imports"] = extract_lang2_imports(text, lang)
+            if lang in MAIN_PATTERNS:
+                info["main"] = bool(MAIN_PATTERNS[lang].search(text))
     return info
 
 
@@ -1107,9 +1138,193 @@ def go_node(rel):
     return f"{d}/*.go" if d else "*.go"
 
 
-def build_graph(infos):
-    """Return dict: target node -> set of importer files."""
+
+
+def _loads_jsonc(text):
+    """json.loads for tsconfig-style JSON: // and /* */ comments, trailing commas."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        else:
+            out.append(c)
+            i += 1
+    return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+
+
+class _JsProject:
+    """tsconfig/jsconfig `paths`/`baseUrl` and npm/pnpm/yarn workspace packages."""
+
+    def __init__(self, infos, root):
+        self.configs = []  # (dir, base_dir, [(prefix, suffix, [targets])])
+        self.packages = {}  # package name -> (dir, entry candidates)
+        for rel, info in infos.items():
+            name = posixpath.basename(rel)
+            d = posixpath.dirname(rel)
+            if name in ("tsconfig.json", "jsconfig.json") and root is not None:
+                try:
+                    opts = (_loads_jsonc((Path(root) / rel).read_text(encoding="utf-8-sig")) or {}).get(
+                        "compilerOptions") or {}
+                except (OSError, ValueError, AttributeError):
+                    continue
+                base_url = opts.get("baseUrl")
+                base = posixpath.normpath(posixpath.join(d, base_url)) if isinstance(base_url, str) else None
+                rules = []
+                paths = opts.get("paths") if isinstance(opts.get("paths"), dict) else {}
+                for pattern, targets in paths.items():
+                    if isinstance(pattern, str) and isinstance(targets, list):
+                        pre, star, post = pattern.partition("*")
+                        rules.append((pre, post if star else None, [t for t in targets if isinstance(t, str)]))
+                self.configs.append((d, base, rules))
+            elif name == "package.json" and info.get("text"):
+                try:
+                    data = json.loads(info["text"])
+                except ValueError:
+                    continue
+                if isinstance(data, dict) and isinstance(data.get("name"), str):
+                    entries = [data[k] for k in ("source", "module", "main", "types") if isinstance(data.get(k), str)]
+                    self.packages[data["name"]] = (d, entries)
+        self.configs.sort(key=lambda c: -len(c[0]))  # nearest (deepest) config first
+
+    def bases(self, importer, spec):
+        out = []
+        for cdir, base, rules in self.configs:
+            if cdir and not (importer.startswith(cdir + "/")):
+                continue
+            root = base if base is not None else cdir
+            for pre, post, targets in rules:
+                if post is None:
+                    hit = spec == pre
+                    middle = ""
+                else:
+                    hit = spec.startswith(pre) and spec.endswith(post) and len(spec) >= len(pre) + len(post)
+                    middle = spec[len(pre):len(spec) - len(post)] if hit else ""
+                if hit:
+                    for t in targets:
+                        out.append(posixpath.normpath(posixpath.join(root or ".", t.replace("*", middle, 1))))
+            if base is not None:
+                out.append(posixpath.normpath(posixpath.join(base, spec)))
+            break  # only the nearest config applies
+        best = None
+        for name in self.packages:
+            if (spec == name or spec.startswith(name + "/")) and (best is None or len(name) > len(best)):
+                best = name
+        if best:
+            d, entries = self.packages[best]
+            rest = spec[len(best):].lstrip("/")
+            if rest:
+                out.append(posixpath.normpath(posixpath.join(d, rest)))
+                out.append(posixpath.normpath(posixpath.join(d, "src", rest)))
+            else:
+                out += [posixpath.normpath(posixpath.join(d, e)) for e in entries]
+                out += [posixpath.normpath(posixpath.join(d, x)) for x in ("src/index", "index", "lib/index")]
+        return [b[2:] if b.startswith("./") else ("" if b == "." else b) for b in out]
+
+
+def _suffix_index(files, exts):
+    """'a/b/C' style suffixes (extension dropped) -> files, for path-based lookups."""
+    index = {}
+    for rel in sorted(files):  # sorted: deterministic fan-out caps across runs
+        stem, ext = posixpath.splitext(rel)
+        if ext not in exts:
+            continue
+        parts = stem.split("/")
+        for i in range(len(parts)):
+            index.setdefault("/".join(parts[i:]), []).append(rel)
+    return index
+
+
+MAX_FANOUT = 50  # cap for namespace / wildcard imports
+
+
+def _lang2_edges(rel, imports, idx):
+    """Targets for Java/Kotlin/C#/PHP/Ruby imports of file `rel`."""
+    ext = posixpath.splitext(rel)[1]
+    out = []
+    if ext in (".java", ".kt", ".kts"):
+        for spec in imports:
+            if spec.endswith(".*"):
+                d = spec[:-2].replace(".", "/")
+                out += [f for f in idx["jvm_dirs"].get(d, [])][:MAX_FANOUT]
+                continue
+            parts = spec.split(".")
+            for drop in range(0, 3):  # static imports name a member: try the class too
+                if len(parts) - drop < 2:
+                    break
+                hits = idx["jvm"].get("/".join(parts[:len(parts) - drop]))
+                if hits:
+                    out += hits
+                    break
+    elif ext == ".cs":
+        for spec in imports:
+            out += idx["cs_ns"].get(spec, [])[:MAX_FANOUT]
+    elif ext == ".php":
+        for spec in imports:
+            kind, _, value = spec.partition(":")
+            if kind == "use":
+                parts = value.split("\\")
+                for start in range(0, max(1, len(parts) - 1)):
+                    hits = idx["php"].get("/".join(parts[start:]))
+                    if hits and len(hits) == 1:
+                        out += hits
+                        break
+            else:
+                for base in (posixpath.dirname(rel), ""):
+                    cand = posixpath.normpath(posixpath.join(base, value.lstrip("/")))
+                    if cand in idx["files"]:
+                        out.append(cand)
+                        break
+    elif ext == ".rb":
+        for spec in imports:
+            kind, _, value = spec.partition(":")
+            value = value if value.endswith(".rb") else value + ".rb"
+            if kind == "rel":
+                cand = posixpath.normpath(posixpath.join(posixpath.dirname(rel), value))
+                if cand in idx["files"]:
+                    out.append(cand)
+            else:
+                hits = idx["rb"].get(value[:-3], [])
+                if len(hits) == 1:
+                    out += hits
+                elif hits:
+                    out += [h for h in hits if h.startswith("lib/") or "/lib/" in h][:1]
+    return out
+
+def build_graph(infos, root=None):
+    """Return dict: target node -> set of importer files. `root` enables tsconfig lookups."""
     files = set(infos)
+    js_project = _JsProject(infos, root)
+    lang2_idx = {
+        "files": files,
+        "jvm": _suffix_index(files, (".java", ".kt", ".kts")),
+        "php": _suffix_index(files, (".php",)),
+        "rb": _suffix_index(files, (".rb",)),
+        "jvm_dirs": {},
+        "cs_ns": {},
+    }
+    for rel in sorted(files):  # sorted: deterministic fan-out caps across runs
+        if rel.endswith((".java", ".kt", ".kts")):
+            d = posixpath.dirname(rel)
+            parts = d.split("/") if d else []
+            for i in range(len(parts)):
+                lang2_idx["jvm_dirs"].setdefault("/".join(parts[i:]), []).append(rel)
+        elif rel.endswith(".cs"):
+            for sym in infos[rel].get("symbols") or []:
+                m = re.match(r"namespace ([\w.]+)", sym)
+                if m:
+                    lang2_idx["cs_ns"].setdefault(m.group(1), []).append(rel)
     py_full = {}
     py_short = {}
     for rel in files:
@@ -1191,7 +1406,10 @@ def build_graph(infos):
                         add(py_lookup(".".join(base), exact=True), rel)
         elif rel.endswith(JS_EXTS):
             for spec in imports:
-                add(resolve_js(rel, spec, files), rel)
+                add(resolve_js(rel, spec, files, js_project), rel)
+        elif rel.endswith((".java", ".kt", ".kts", ".cs", ".php", ".rb")):
+            for target in _lang2_edges(rel, imports, lang2_idx):
+                add(target, rel)
         elif rel.endswith(".go"):
             for spec in imports:
                 for moddir, modname in go_modules:
@@ -1206,15 +1424,18 @@ def build_graph(infos):
     return graph
 
 
-def resolve_js(importer, spec, files):
+def resolve_js(importer, spec, files, project=None):
     bases = []
     if spec.startswith("."):
         bases.append(posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec)))
-    elif spec.startswith(("@/", "~/")):
-        bases.append("src/" + spec[2:])
-        bases.append(spec[2:])
     else:
-        return None
+        if project is not None:
+            bases += project.bases(importer, spec)
+        if spec.startswith(("@/", "~/")):
+            bases.append("src/" + spec[2:])
+            bases.append(spec[2:])
+        if not bases:
+            return None
     for base in bases:
         if base.startswith(".."):
             continue
@@ -1973,7 +2194,7 @@ def skeleton_blocks(infos, files, survey=False, cap=MAX_SYMBOLS_PER_FILE):
 
 def build_report(root, depth, max_chars, engine="auto"):
     root, entries, stats, infos, engine_label = scan(root, depth, engine)
-    graph = build_graph(infos)
+    graph = build_graph(infos, root)
     files = list(infos)
 
     top_langs = sorted(stats["langs"].items(), key=lambda kv: (-kv[1], kv[0]))[:8]
@@ -2040,7 +2261,7 @@ def build_changed_report(root, ref, max_chars, engine="auto"):
     if changed is None:
         raise ValueError("not a git repository (or git is not installed); --changed needs git")
     root, entries, stats, infos, engine_label = scan(root, UNLIMITED_DEPTH, engine)
-    graph = build_graph(infos)
+    graph = build_graph(infos, root)
     present = [f for f in changed if f in infos]
     deleted = [f for f in changed if not (root / f).exists()]
     other = [f for f in changed if f not in infos and f not in deleted]
@@ -2085,7 +2306,7 @@ def build_changed_report(root, ref, max_chars, engine="auto"):
 
 def build_impact_report(root, targets, max_chars, engine="auto"):
     root, _entries, _stats, infos, engine_label = scan(root, UNLIMITED_DEPTH, engine)
-    graph = build_graph(infos)
+    graph = build_graph(infos, root)
     parts = [f"# Impact Report: `{root.name}`", "", f"**Engine:** {engine_label}", ""]
     for raw in targets:
         rel = to_rel(root, raw)
@@ -2258,7 +2479,7 @@ def build_query_report(root, depth, max_chars, query, top, engine="auto"):
         note = (f"> No file matched query `{query}` (terms: {', '.join(terms) or 'none'}). "
                 "Showing the standard map instead.\n\n")
         return note + build_report(root, depth, max_chars - len(note), engine)
-    graph = build_graph(infos)
+    graph = build_graph(infos, root)
     forward = {}
     for target, importers in graph.items():
         for imp in importers:
@@ -2388,7 +2609,7 @@ def build_find_report(root, depth, name, max_chars, engine="auto"):
 def build_json(root, depth, engine="auto"):
     """Full analysis as a JSON-serializable dict (for tools and other agents)."""
     root, entries, stats, infos, engine_label = scan(root, depth, engine)
-    graph = build_graph(infos)
+    graph = build_graph(infos, root)
     _infra, tests, _dirs = project_signals(infos)
     files = {}
     for rel, info in infos.items():

@@ -244,6 +244,63 @@ pub fn lang2_for(ext: &str) -> Option<Lang2> {
     }
 }
 
+static IMP_JAVA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;").unwrap());
+static IMP_KT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*import\s+([\w.]+(?:\.\*)?)(?:\s+as\s+\w+)?\s*;?[ \t]*$").unwrap()
+});
+static IMP_CS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*(?:global\s+)?using\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;").unwrap()
+});
+static IMP_PHP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?m)^\s*(?:use\s+([A-Za-z_\\][\w\\]*)(?:\s+as\s+\w+)?\s*;"#,
+        r#"|(?:require|include)(?:_once)?\s*\(?\s*(?:__DIR__\s*\.\s*)?['"]([^'"]+)['"])"#
+    ))
+    .unwrap()
+});
+static IMP_RB: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^\s*(require_relative|require)\s*\(?\s*['"]([^'"]+)['"]"#).unwrap()
+});
+
+/// Import strings for Java/Kotlin/C#/PHP/Ruby (mirrors extract_lang2_imports()).
+pub fn imports_for(lang: Lang2, text: &str) -> Vec<String> {
+    let re: &Regex = match lang {
+        Lang2::Java => &IMP_JAVA,
+        Lang2::Kt => &IMP_KT,
+        Lang2::Cs => &IMP_CS,
+        Lang2::Php => &IMP_PHP,
+        Lang2::Rb => &IMP_RB,
+        Lang2::Swift => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(text) {
+        let g = |i: usize| c.get(i).map(|m| m.as_str()).unwrap_or("");
+        let spec = match lang {
+            Lang2::Php => {
+                if c.get(1).is_some() {
+                    format!("use:{}", g(1).trim_start_matches('\\'))
+                } else {
+                    format!("file:{}", g(2))
+                }
+            }
+            Lang2::Rb => {
+                let kind = if g(1) == "require_relative" {
+                    "rel"
+                } else {
+                    "req"
+                };
+                format!("{kind}:{}", g(2))
+            }
+            _ => g(1).to_string(),
+        };
+        if !out.contains(&spec) {
+            out.push(spec);
+        }
+    }
+    out
+}
+
 pub fn main_for(lang: Lang2, text: &str) -> bool {
     match lang {
         Lang2::Java => MAIN_JAVA.is_match(text),

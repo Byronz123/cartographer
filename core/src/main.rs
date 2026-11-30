@@ -114,7 +114,10 @@ fn analyze(root: &Path, rel: &str, name: &str) -> Option<Value> {
         extract::Lang::Js => (extract::js_imports(&content), false),
         extract::Lang::Go => (extract::go_imports(&content), extract::go_main(&content)),
         extract::Lang::Rs => (Vec::new(), extract::rs_main(&content)),
-        extract::Lang::Other(l2) => (Vec::new(), langs::main_for(l2, &content)),
+        extract::Lang::Other(l2) => (
+            langs::imports_for(l2, &content),
+            langs::main_for(l2, &content),
+        ),
     };
     Some(json!({"symbols": symbols, "imports": imports, "main": main, "needs_python": false}))
 }
