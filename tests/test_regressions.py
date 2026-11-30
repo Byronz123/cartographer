@@ -87,6 +87,13 @@ class TestCheckpointRegressions(TempProject):
         self.assertEqual(code, 0)
         self.assertEqual(list(self.sections()), checkpoint_manager.SECTIONS)
 
+    def test_root_cause_pointer_for_eof_errors(self):
+        """Python <= 3.9 reports 'unexpected EOF' one line past the end of the file."""
+        path = self.write("eof.py", "def f(x):\n    return (x +\n\n")
+        pointer = checkpoint_manager._pointer(path, 4, 1)
+        self.assertIn("return (x +", pointer)
+        self.assertNotIn("^", pointer)
+
     def test_verify_accepts_bom_and_coding_cookie(self):
         (self.root / "bom.py").write_bytes(BOM + b"x = 1\n")
         (self.root / "latin.py").write_bytes(b"# -*- coding: latin-1 -*-\ns = '\xe9'\n")

@@ -295,6 +295,13 @@ def _pointer(path, lineno, col):
         lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
         return ""
+    if lineno > len(lines) and lines:
+        # "unexpected EOF" (Python <= 3.9) points one line past the end: show the
+        # last non-blank line, where the unclosed construct actually is.
+        lineno = len(lines)
+        while lineno > 1 and not lines[lineno - 1].strip():
+            lineno -= 1
+        col = None
     if not 1 <= lineno <= len(lines):
         return ""
     raw = lines[lineno - 1]
