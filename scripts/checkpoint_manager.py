@@ -11,6 +11,8 @@ import ast
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import warnings
@@ -18,7 +20,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from map_workspace import git_changed_files  # noqa: E402  (same directory, stdlib only)
+import map_workspace  # noqa: E402  (same directory, stdlib only)
+from map_workspace import git_changed_files  # noqa: E402
 
 try:
     import tomllib  # Python 3.11+
@@ -314,6 +317,99 @@ def _pointer(path, lineno, col):
         caret = "\n        " + " " * (col - 1 - shift) + "^"
     return f"\n        {code}{caret}"
 
+# Syntax-only checkers for languages Python cannot parse itself. Each command only
+# parses the file (never executes it) and is used only when the tool is installed.
+EXTERNAL_CHECKS = {
+    ".js": ("node", ["--check"]),
+    ".mjs": ("node", ["--check"]),
+    ".cjs": ("node", ["--check"]),
+    ".php": ("php", ["-l"]),
+    ".rb": ("ruby", ["-c"]),
+    ".sh": ("bash", ["-n"]),
+    ".bash": ("bash", ["-n"]),
+    ".go": ("gofmt", ["-e", "-l"]),
+}
+EXTERNAL_TIMEOUT = 30
+LAW3_FILE_THRESHOLD = 3
+VERIFY_CODE_EXTS = {".py", ".pyw"} | set(map_workspace.REGEX_RULES)
+
+
+def _tool(name):
+    path = shutil.which(name)
+    if not path:
+        return None
+    # On Windows, System32\bash.exe is the WSL launcher, not a shell for -n checks.
+    if os.name == "nt" and name == "bash" and "system32" in path.lower():
+        return None
+    return path
+
+
+def _external_line(output, path):
+    for pattern in (re.escape(path.name) + r":(\d+)", r"\bon line (\d+)", r"\bline (\d+)"):
+        m = re.search(pattern, output)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _external_message(output, path):
+    lines = [x.strip() for x in output.splitlines() if x.strip()]
+    for x in lines:
+        if x.startswith("SyntaxError:"):
+            return x
+    for x in lines:
+        if "rror" in x:
+            return x.replace(str(path), path.name)[:200]
+    return (lines[0].replace(str(path), path.name)[:200] if lines else "syntax error")
+
+
+def external_check(path, ext):
+    """Return (status, message) from the language's own parser, or None if unsupported."""
+    spec = EXTERNAL_CHECKS.get(ext)
+    if spec is None:
+        return None
+    name, args = spec
+    tool = _tool(name)
+    if tool is None:
+        return "skip", f"{name} not installed; syntax not checked (run the project's checks)"
+    try:
+        res = subprocess.run([tool] + args + [str(path)], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, timeout=EXTERNAL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "skip", f"{name} timed out after {EXTERNAL_TIMEOUT}s"
+    except OSError as exc:
+        return "skip", f"{name} could not start: {exc}"
+    output = (res.stderr + res.stdout).decode("utf-8", errors="replace")
+    if res.returncode == 0:
+        return "ok", f"{name} syntax OK"
+    if ext in (".js", ".mjs", ".cjs") and "Unexpected token '<'" in output:
+        return "skip", "looks like JSX; node cannot parse it (run the project's build/lint)"
+    if name == "node" and "Cannot use import statement" in output:
+        return "skip", "ES module syntax in a CommonJS context; run the project's build/lint"
+    lineno = _external_line(output, path)
+    col = None
+    if name == "node":
+        caret = next((x for x in output.splitlines() if x.strip() == "^" or x.rstrip().endswith("^")
+                      and set(x.strip()) == {"^"}), None)
+        if caret is not None:
+            col = caret.index("^") + 1
+    where = f" line {lineno}" if lineno else ""
+    return "fail", (f"{name} syntax error{where}: {_external_message(output, path)}"
+                    + (_pointer(path, lineno, col) if lineno else ""))
+
+
+def project_checks(root):
+    """The map's suggested checks, from root-level manifests only (fast)."""
+    infos = {}
+    try:
+        names = [n for n in os.listdir(root) if (Path(root) / n).is_file()]
+    except OSError:
+        return []
+    for n in names:
+        infos[n] = map_workspace.analyze(Path(root) / n, n)
+    checks = map_workspace.suggested_checks(Path(root), infos, [])
+    return [c for c in checks if "checkpoint_manager.py" not in c]
+
 
 def verify_file(path):
     """Return (status, message). status in {'ok', 'fail', 'skip'}."""
@@ -355,6 +451,9 @@ def verify_file(path):
         return "fail", f"{prefix}{exc}"
     except RecursionError:
         return "fail", "file too deeply nested to parse"
+    external = external_check(path, ext)
+    if external is not None:
+        return external
     return "skip", "no validator for this type"
 
 
@@ -411,7 +510,15 @@ def cmd_verify(root, extra_files, use_git=True):
         out("✘ Verification FAILED. Fix the first error above first (root cause), then re-run.")
         return 1
     out("✔ Verification passed.")
-    if path is not None and path.is_file():
+    checks = project_checks(root_path)
+    if checks:
+        out("Next: run the project checks too → " + "; ".join(f"`{c}`" for c in checks))
+    has_state = path is not None and path.is_file()
+    code_changed = [t for t in targets if Path(t).suffix.lower() in VERIFY_CODE_EXTS]
+    if not has_state and len(code_changed) >= LAW3_FILE_THRESHOLD:
+        out(f"Note: {len(code_changed)} code files changed without {STATE_FILE}. "
+            "For long or resumable work, record progress (Law 3: --init / --update).")
+    if has_state:
         out(f"\nAsk the user: keep {STATE_FILE} for future sessions, or delete it (--clean)?")
     return 0
 

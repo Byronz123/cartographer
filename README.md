@@ -12,7 +12,7 @@ Cartographer is a zero-dependency **Agent Skill** for Claude Code, Cursor, Winds
 1. **Skeleton Survey First.** `map_workspace.py --query "invoice vat"` ranks the 10 most relevant files and shows only the matching classes and functions, with full signatures and exact `[L18-23]` line ranges.
 2. **Surgical Reading Only.** `surgical_read.py --file app/billing.py --start 18 --end 23` loads those 6 lines, not the whole file.
 3. **Telegraphic Breadcrumbs.** A compact `.cartographer_state.md` keeps progress and decisions safe across context compaction, in a few dozen tokens.
-4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file, then points at the root-cause line.
+4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file with the language's own parser (Python, JSON, TOML, JS, PHP, Ruby, shell, Go), points at the root-cause line, then lists the project's own test/lint commands to run next.
 
 A clean context window is also a more accurate one: the agent sees the code it needs and no unrelated code to misread.
 
@@ -108,7 +108,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 # Workspace Map: `acme-api` — query: `invoice total vat discount`
 
 **Root:** `/home/dev/acme-api`
-**Engine:** rust (cartographer-core 1.5.0)
+**Engine:** rust (cartographer-core 1.6.0)
 **Stats:** 11 files scanned; showing top 2 relevant (terms: invoice, total, vat, discount)
 
 ## Relevant Files (most relevant first)
@@ -170,8 +170,8 @@ The cache lives in your user cache folder, never in the project. Files edited le
 
 1. **Skeleton Survey First.** No `ls -R` / `find` / whole-file reads at the start; run `map_workspace.py --query "<task keywords>"`.
 2. **Surgical Reading Only.** For files over 120 lines, read only the target block with `surgical_read.py --start/--end` or `--symbol`.
-3. **Telegraphic Breadcrumbs.** Multi-step tasks keep `.cartographer_state.md` up to date in terse one-line entries.
-4. **Zero-Error Verification.** `checkpoint_manager.py --verify` must pass; on terminal errors, focus on the ≤ 5 root-cause lines.
+3. **Telegraphic Breadcrumbs.** Long or resumable tasks (more than 5 steps or 3+ files) keep `.cartographer_state.md` up to date in terse one-line entries; small edits skip it.
+4. **Zero-Error Verification.** After every editing task, `checkpoint_manager.py --verify` must pass and its `Next:` checks must run; on terminal errors, focus on the ≤ 5 root-cause lines.
 
 Full agent instructions live in [`SKILL.md`](SKILL.md).
 
@@ -198,7 +198,7 @@ python3 scripts/checkpoint_manager.py --init "VAT fix; tests pass"
 python3 scripts/checkpoint_manager.py --update --next "fix rounding;add 0% test"
 python3 scripts/checkpoint_manager.py --update --done "fix rounding" --files "app/billing.py" --note "Decimal not float"
 python3 scripts/checkpoint_manager.py --status            # --full also shows archived steps
-python3 scripts/checkpoint_manager.py --verify            # state + --files + git status
+python3 scripts/checkpoint_manager.py --verify            # git-changed + --files + state; prints next checks
 python3 scripts/checkpoint_manager.py --clean
 ```
 
@@ -215,7 +215,7 @@ On Windows use `python` or `py -3` instead of `python3`.
 | Suggested checks | pytest/unittest, ruff, mypy, npm/pnpm/yarn/bun scripts, `tsc`, go, cargo, make, Maven, Gradle, dotnet, Composer, Bundler, SwiftPM |
 | Import graph | Python (absolute + relative), JS/TS (relative, `@/`, `~/`, `require`, dynamic `import()`), Go module packages |
 | Surgical `--symbol` / `--find` | Every supported language, qualified `Class.method`; uses the map's own ranges, so the two always agree. Markdown sections too |
-| Verification | Python, JSON, `.ipynb`, TOML (Python 3.11+), Markdown/text UTF-8, with caret at the failing line |
+| Verification | Python, JSON, `.ipynb`, TOML (Python 3.11+), Markdown/text UTF-8 built in; JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`) when installed; JSX is reported as not checkable instead of failing. Caret at the failing line, then the project's own checks to run |
 | Ignored | `.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `target`, `vendor`, … plus the root `.gitignore` |
 
 ---

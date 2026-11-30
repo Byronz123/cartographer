@@ -70,6 +70,16 @@ Entries over 160 characters trigger a warning. Only the newest 12 completed step
 
 **D — "Review my changes":** `--changed` (or `--changed main`), then surgical reads of the changed symbols, then `--verify` and the suggested checks.
 
+## When each Law applies
+
+| Law | Applies to | Skip when |
+|---|---|---|
+| 1 Survey | Every task that touches unfamiliar code | The user named the exact file and lines |
+| Impact check | Changing a signature, export, name, return shape; moving/deleting | Edits inside a function body that keep its contract |
+| 2 Surgical | Reading any file over 120 lines | File is 120 lines or shorter |
+| 3 Breadcrumbs | More than 5 steps, 3+ files, resume, or after compaction | Small edits (1-2 files, few steps) |
+| 4 Verify | Every task that edited files, even if tests already passed | Read-only questions |
+
 ## Error messages
 
 | Message | Action |
@@ -87,6 +97,9 @@ Entries over 160 characters trigger a warning. Only the newest 12 completed step
 | `⚠ ... keep entries telegraphic` | Shorten future entries |
 | `not a git repository ... --changed needs git` | Use `--query` or the full map |
 | `**Engine:** python (... rust engine skipped: ...)` | Nothing; output is complete |
+| `node not installed; syntax not checked` (or php/ruby/bash/gofmt) | Run the project's own checks; say the syntax check could not run |
+| `looks like JSX; node cannot parse it` | Normal for React files; rely on the project's build/lint |
+| `Note: N code files changed without .cartographer_state.md` | Long task? Start Law 3 (`--init`); otherwise ignore |
 | `python3: command not found` | Use `python` or `py -3` |
 
 ## Optional Rust engine

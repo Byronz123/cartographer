@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.0 — Compliance release (from a real agent session)
+
+A real Claude Code session followed Laws 1-2 but skipped Law 3, `--verify` and `--impact`. Every rule is now proportional and every tool earns its call:
+
+- **`--verify` checks more languages with their own parsers:** JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`) and Go (`gofmt -e`), each only when installed.
+  - These commands parse; they never execute the file.
+  - Errors show file, line and a caret.
+  - JSX and CommonJS/ESM mismatches are reported as "not checkable", not as false failures.
+  - On Windows, the WSL `bash.exe` launcher is ignored.
+- **`--verify` prints `Next:`** with the project's own test/lint/build commands (from `package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, Makefile, Maven/Gradle/dotnet/…).
+  - It also reminds about Law 3 when 3+ code files changed without a state file.
+  - It asks about the state file only if one exists.
+- **SKILL.md rules are now proportional and explicit:**
+  - Law 3 applies to more than 5 steps, 3+ files, resume, or after compaction; small edits skip it.
+  - Law 4 runs after every editing task, even if tests already passed.
+  - `--impact` is required only for signature/export/name/shape changes.
+  - Grep is explicitly fine after the map for non-definition strings.
+  - A 6-question final check closes the file.
+- **`references/REFERENCE.md`** has a "When each Law applies" table and new error messages.
+
 ## 1.5.0 — Language coverage release
 
 - **New languages:** Java, Kotlin, C#, Swift, PHP and Ruby skeletons in both engines.
