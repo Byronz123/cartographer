@@ -76,6 +76,27 @@ How it keeps your files safe:
 - If any file can't be handled safely, nothing is changed.
 - Install the skill inside the project (`.agents/skills/cartographer`) so the paths in these files are relative and can be committed for the whole team.
 
+### Enforce the Laws in Claude Code (optional)
+
+Rules can be skipped; hooks cannot. `--enforce` adds [Claude Code hooks](https://code.claude.com/docs/en/hooks) to `.claude/settings.local.json`. That file is personal and uncommitted, because it contains this machine's Python path.
+
+```bash
+python3 .agents/skills/cartographer/scripts/install_agents.py --agents claude --enforce
+python3 .agents/skills/cartographer/scripts/install_agents.py --agents claude --enforce --remove
+```
+
+| Blocked | Message points the agent to | Never blocked |
+|---|---|---|
+| Whole-file `Read` / `cat` of a **source** file over 120 lines | `--find` + `surgical_read.py` | Reads with offset/limit, docs, data, the skill's own files |
+| `ls -R`, `find .`, `tree`, `dir /s`, `Get-ChildItem -Recurse` **before any map this task** | `--query` / full map | Anything after a map exists; `ls -r`, `find src -name x`, piped commands |
+| Finishing after this session's edits without a passing `--verify` | `checkpoint_manager.py --verify` | Pre-existing changes, non-git projects, repeated stops |
+
+How the hooks stay safe:
+
+- Any internal error lets the tool run (fail-open).
+- Your other settings and hooks are kept.
+- `--remove` restores the previous settings.
+
 ---
 
 ## 📊 Token Usage & Accuracy: Before vs After
@@ -89,12 +110,12 @@ Tokens ≈ characters ÷ 4 on both sides.
 
 | Scenario | Before: whole files | After: Cartographer | Saved | Target in top 10 |
 |---|---|---|---|---|
-| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,359 | 1,574 | **92%** | ✅ |
-| Fix argparse usage formatting (`argparse.py`) | 25,288 | 4,260 | **83%** | ✅ |
-| Edit email header folding (2 files in `email/`) | 33,790 | 6,524 | **81%** | ✅ |
-| Fix JSON object decoding (small `json/decoder.py`) | 3,131 | 1,720 | **45%** | ✅ |
+| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,359 | 1,573 | **92%** | ✅ |
+| Fix argparse usage formatting (`argparse.py`) | 25,288 | 4,104 | **84%** | ✅ |
+| Edit email header folding (2 files in `email/`) | 33,790 | 6,236 | **82%** | ✅ |
+| Fix JSON object decoding (small `json/decoder.py`) | 3,131 | 1,721 | **45%** | ✅ |
 | First look at the `email` package (all source vs map) | 96,496 | 2,432 | **97%** | n/a |
-| First look at this repository (all source vs map) | 66,632 | 2,795 | **96%** | n/a |
+| First look at this repository (all source vs map) | 103,743 | 2,259 | **98%** | n/a |
 
 **Take-aways.**
 
@@ -104,12 +125,23 @@ Tokens ≈ characters ÷ 4 on both sides.
 - The exploration rows compare against reading every source file. The map is a capped overview (`--max-chars 12000`), not a full copy. When a repository is too big for the budget, the map reduces per-file detail (25 → 3 symbols) instead of dropping files.
 - The skill itself is cheap to load: `SKILL.md` is about 1.3k tokens. Details live in `references/REFERENCE.md`, which the agent reads only when needed.
 
+**Ranking accuracy.** [`benchmarks/ranking_eval.py`](benchmarks/ranking_eval.py) checks 97 queries: "named" ones mention a module, "concept" ones only describe the task, and "holdout" ones were never used for tuning. CI fails if top-1 drops below 85% or top-5 below 95%.
+
+| Query kind | top-1 | top-5 |
+|---|---|---|
+| Named (72) | 98.6% | 100% |
+| Concept (16) | 81.2% | 87.5% |
+| Holdout (9) | 44.4% | 100% |
+| **All (97)** | **90.7%** | **97.9%** |
+
 **Speed** (≈2,500 Python files, Windows, `--depth 3`):
 
 | | Cold, first call | Repeat calls (`--query`, `--impact`, `--changed`, map) |
 |---|---|---|
 | Python engine | ~3.2 s (parallel parsing) | **~0.8 s** (incremental cache: only changed files are re-parsed) |
 | With the optional Rust engine | ~2.5 s | **~0.8 s** |
+
+At scale (synthetic 50,000-file repository): the Python engine takes 10.7 s cold and Rust 7.6 s; a warm cache takes 5.8 s. Peak memory stays under 210 MB.
 
 The cache lives in your user cache folder, never in the project. Files edited less than 2 s before a scan are never cached. Set `CARTOGRAPHER_NO_CACHE=1` to disable it.
 
@@ -131,12 +163,12 @@ The cache lives in your user cache folder, never in the project. Files edited le
 # Workspace Map: `acme-api` — query: `invoice total vat discount`
 
 **Root:** `/home/dev/acme-api`
-**Engine:** rust (cartographer-core 1.7.0)
+**Engine:** rust (cartographer-core 1.8.0)
 **Stats:** 11 files scanned; showing top 2 relevant (terms: invoice, total, vat, discount)
 
 ## Relevant Files (most relevant first)
 
-### 1. `app/billing.py` (score 101.2; matched: invoice, total, vat, discount)
+### 1. `app/billing.py` (score 81.9; matched: invoice, total, vat, discount)
 - imports: `app/models.py`
 - imported by: `tests/test_billing.py`
 - module — Invoice and tax calculation.
@@ -146,7 +178,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 - def apply_coupon(invoice: Invoice, code: str) -> Decimal [L26-28] — Return the discount for a coupon code.
 - … 1 other symbol(s) not shown
 
-### 2. `tests/test_billing.py` (score 18.2; matched: invoice, total)
+### 2. `tests/test_billing.py` (score 16.8; matched: invoice, total)
 - imports: `app/billing.py`
 - def test_total() [L3-4]
 
@@ -231,12 +263,12 @@ On Windows use `python` or `py -3` instead of `python3`.
 
 | Feature | Coverage |
 |---|---|
-| Skeletons + line ranges | **Python** (`ast`: full signatures with type hints and defaults, decorators included). **JS/TS/JSX/TSX, Go, Rust, Java, Kotlin, C#, Swift, PHP** (block end found by brace matching that skips strings, char literals, comments and multi-line strings). **Ruby** (`end` matching). Every symbol gets `[Lstart-end]`. Markdown headings get `[Lline]`. |
-| Relevance ranking | TF-IDF-style scoring over file paths, definition names, member names, docstrings and imports; camelCase/snake_case aware; English + Indonesian stopwords |
+| Skeletons + line ranges | **Python** (`ast`: full signatures with type hints and defaults, decorators included). **JS/TS/JSX/TSX** (functions, classes, class methods incl. get/set/#private/constructors, arrow functions). **Go, Rust, Java, Kotlin, C#, Swift, PHP**. Block ends come from one shared lexer that skips strings, char literals, JS regex literals, comments and multi-line strings, and ignores braces inside `(...)`. Code samples inside comments are not reported. **Ruby** (`end` matching). Every symbol gets `[Lstart-end]`. Markdown headings get `[Lline]`. |
+| Relevance ranking | BM25F over file path, definition names, member names, module docstring and other symbol/import text (textbook k1=1.2, b=0.75); camelCase/snake_case aware; prefix and plural matching; English + Indonesian stopwords; quality-gated in CI |
 | Dependencies | `package.json`, `pyproject.toml` (PEP 621 + Poetry), `Cargo.toml`, `go.mod`, `requirements.txt` |
 | Entry points | `__main__` guards, `func main`, `fn main`, Java/C# `static void main`/`Main`, Kotlin `fun main`, Swift `@main`, `bin` / `main` fields, console scripts, conventional names |
 | Suggested checks | pytest/unittest, ruff, mypy, npm/pnpm/yarn/bun scripts, `tsc`, go, cargo, make, Maven, Gradle, dotnet, Composer, Bundler, SwiftPM |
-| Import graph | Python (absolute + relative), JS/TS (relative, `@/`, `~/`, `require`, dynamic `import()`), Go module packages |
+| Import graph | Python (absolute + relative). JS/TS (relative, `require`, dynamic `import()`, `tsconfig`/`jsconfig` `paths` + `baseUrl`, npm/pnpm/yarn workspace packages). Go module packages. Java/Kotlin (FQCN, static, wildcard). C# (`using` namespaces). PHP (`use` via PSR-4 path, `require`). Ruby (`require_relative`, `require`). |
 | Surgical `--symbol` / `--find` | Every supported language, qualified `Class.method`; uses the map's own ranges, so the two always agree. Markdown sections too |
 | Verification | Python, JSON, `.ipynb`, TOML (Python 3.11+), Markdown/text UTF-8 built in; JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`) when installed; JSX is reported as not checkable instead of failing. Caret at the failing line, then the project's own checks to run |
 | Ignored | `.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `target`, `vendor`, … plus the root `.gitignore` |
@@ -289,10 +321,12 @@ cartographer/
 - scripts/surgical_read.py        # Line-exact reader (--start/--end or --symbol)
 - scripts/checkpoint_manager.py   # Telegraphic state + verifier
 - scripts/install_agents.py       # Writes the rules for Cursor/Windsurf/Copilot/Codex/Gemini/Cline
+- scripts/hook_guard.py           # Claude Code hooks that enforce the Laws (--enforce)
 - scripts/install_core.py         # Optional Rust engine installer (SHA-256 verified)
 - assets/STATE_TEMPLATE.md        # Template for .cartographer_state.md
 - core/                           # Rust engine source (cartographer-core)
 - benchmarks/token_benchmark.py   # Reproduces the token table above
+- benchmarks/ranking_eval.py      # Ranking accuracy (top-1/top-5/MRR), CI-gated
 - tests/                          # unittest suite incl. Rust/Python parity tests
 - .github/workflows/ci.yml        # Python matrix + Rust build/clippy/parity
 - .github/workflows/release.yml   # Tag v* → binaries for 5 targets + SHA256SUMS

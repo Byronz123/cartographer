@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.8.0 — Depth, accuracy and enforcement
+
+Every stage was measured on real code: the Python stdlib, 704 JDK 21 files, npm's sources, and a 50,000-file synthetic repository.
+
+- **Ranking:** BM25F with a module-docstring field. On the new 97-query eval set (with a never-tuned holdout), top-1 rose from 80.4% to 90.7%, top-5 from 91.8% to 97.9% and MRR from .859 to .937. Holdout top-5 went from 56% to 100%. CI-gated at top-1 ≥ 85% and top-5 ≥ 95%.
+- **JS/TS depth:** class methods (get/set, `#private`, constructors, multi-line headers in class bodies) and arrow functions (exported, nested, single-param), each with signature and range.
+- **One shared lexer** for block ends and comment detection.
+  - It handles JS regex literals; `</li>` in JSX is not a regex.
+  - Braces inside `(...)` no longer end a block. This fixed destructured params, Go `struct{}` params and Java lambdas.
+  - No-semicolon JS expressions end where the expression ends.
+  - Trailing comment lines are trimmed from ranges.
+  - Code samples in Javadoc/comments are no longer reported as declarations (13 false symbols removed on the JDK).
+- **Import graph:**
+  - Java/Kotlin: FQCN, static and wildcard imports.
+  - C#: namespaces.
+  - PHP: PSR-4 `use` and `require`.
+  - Ruby: `require_relative` and `require`.
+  - TS/JS: `tsconfig`/`jsconfig` `paths` + `baseUrl`, nearest config wins, comment-tolerant.
+  - Workspace packages are resolved.
+  - Output is deterministic across hash seeds (a set-order bug was found and fixed).
+- **Enforcement:** `install_agents.py --enforce` installs Claude Code hooks (`hook_guard.py`).
+  - Blocked: whole-file reads of large source files, and recursive listings before a map.
+  - Stop: finishing without `--verify` after this session's edits is blocked.
+  - Loop-safe via `stop_hook_active`; fails open on any internal error.
+- **Robustness:**
+  - Windows junctions are no longer followed (a loop was mapped 30+ times).
+  - Hostile inputs map without crash or stderr: a 400 KB minified line, UTF-16, NUL bytes, 3,000 unclosed braces, 70-deep directories.
+  - 50k files: Python 10.7 s, Rust 7.6 s, warm cache 5.8 s, under 210 MB.
+- 200 tests, plus parity of both engines on JDK, npm, stdlib and fixtures.
+
 ## 1.7.0 — Self-check and every-agent release
 
 - **`Laws this task` line in `--verify`.** It reports, for example, `✔ 1 survey (query ×1) · ✔ 2 surgical (3 reads) · – impact · – 3 memory (small task) · ✔ 4 verify`, with concrete warnings such as "no surgical read recorded for: index.html (1,950 lines)".

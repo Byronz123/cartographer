@@ -33,6 +33,7 @@ A `**Budget:**` line says when this happened. Use `--query` or `--path <subdir>`
 | Disable cache | Set `CARTOGRAPHER_NO_CACHE=1` |
 | Disable the task log / `Laws this task` line | Set `CARTOGRAPHER_NO_LOG=1` |
 | Rules for other agents | `install_agents.py` (`--agents all`, `--dry-run`, `--remove`) |
+| Enforce the Laws in Claude Code | `install_agents.py --agents claude --enforce` (hooks; `--remove` to undo) |
 | Machine-readable output | `--json` |
 
 **Cache.**
@@ -118,6 +119,7 @@ Entries over 160 characters trigger a warning. Only the newest 12 completed step
 | `node not installed; syntax not checked` (or php/ruby/bash/gofmt) | Run the project's own checks; say the syntax check could not run |
 | `looks like JSX; node cannot parse it` | Normal for React files; rely on the project's build/lint |
 | `Note: N code files changed without .cartographer_state.md` | Long task? Start Law 3 (`--init`); otherwise ignore |
+| `Cartographer Law 1/2/4: ...` (blocked by a hook) | Do exactly what the message says, e.g. `--query` first, `surgical_read.py`, or `--verify` |
 | `python3: command not found` | Use `python` or `py -3` |
 
 ## Optional Rust engine
