@@ -1,0 +1,26 @@
+[package]
+name = "cartographer-core"
+version = "1.5.0"
+edition = "2021"
+license = "MIT"
+description = "Optional fast scan engine for the Cartographer agent skill (JSON output consumed by scripts/map_workspace.py)"
+publish = false
+
+[[bin]]
+name = "cartographer-core"
+path = "src/main.rs"
+
+[dependencies]
+rayon = "1.12"
+regex = "1.13"
+serde_json = "1.0"
+rustpython-parser = "0.4.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Keep unwinding (not "abort") so a parser panic on one file is caught and
+# that file is handed back to the Python engine instead of failing the scan.
+panic = "unwind"

@@ -1,0 +1,251 @@
+"""Tests for signatures + line ranges, --query ranking, and scripts/surgical_read.py."""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+from helpers import TempProject, map_workspace, run_main
+
+import surgical_read  # noqa: E402  (scripts/ is on sys.path via helpers)
+
+REPO = Path(__file__).resolve().parent.parent
+
+SIG_SOURCE = '''import x
+
+
+class Repo(Base, metaclass=Meta):  # comment
+    """Stores users."""
+
+    @property
+    def name(self) -> str: return "x"
+
+    def find(self, user_id: int, *, strict: bool = False, tag: str = "a:)") -> "User | None":
+        pass
+
+    async def save(
+        self,
+        db: "Session",   # trailing comment
+        retries: int = 3,
+    ) -> None:
+        pass
+
+
+@decorator(1)
+@other
+def top(a, b=(1, 2), *args, c: dict[str, int] = {"k": 1}, **kw) -> list[int]:
+    """Do things."""
+    return []
+
+
+def one(): pass
+
+
+def lam(f=lambda x: x + 1, s=r'\\'#', t=f"{1}:"): pass
+
+
+class Plain:
+    pass
+'''
+
+
+class TestSignatures(unittest.TestCase):
+    def test_full_signatures_and_ranges(self):
+        syms = map_workspace.extract_python(SIG_SOURCE)[0]
+        self.assertEqual(syms, [
+            "class Repo(Base, metaclass=Meta) [L4-18] — Stores users.",
+            "  .def name() -> str [L7-8]",
+            '  .def find(user_id: int, *, strict: bool = False, tag: str = "a:)") -> "User | None" [L10-11]',
+            '  .async def save(db: "Session", retries: int = 3) -> None [L13-18]',
+            'def top(a, b=(1, 2), *args, c: dict[str, int] = {"k": 1}, **kw) -> list[int] [L21-25] — Do things.',
+            "def one() [L28]",
+            "def lam(f=lambda x: x + 1, s=r'\\'#', t=f\"{1}:\") [L31]",
+            "class Plain [L34-35]",
+        ])
+
+    def test_long_signature_is_capped(self):
+        params = ", ".join(f"parameter_number_{i}: int = {i}" for i in range(20))
+        syms = map_workspace.extract_python(f"def big({params}): pass\n")[0]
+        sig = syms[0].split(" [L")[0]
+        self.assertLessEqual(len(sig), len("def big") + map_workspace.MAX_SIGNATURE)
+        self.assertTrue(sig.endswith("…"))
+
+    def test_line_ranges_point_at_definitions(self):
+        """Every [L a-b] of every Python file in this repo starts at a def/class/decorator line."""
+        checked = 0
+        for path in list((REPO / "scripts").glob("*.py")) + list((REPO / "tests").glob("*.py")):
+            text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            lines = text.split("\n")
+            for sym in map_workspace.extract_python(text)[0]:
+                m = re.search(r"\[L(\d+)(?:-(\d+))?\]", sym)
+                if not m:
+                    continue
+                a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+                self.assertLessEqual(a, b, sym)
+                first = lines[a - 1].lstrip()
+                self.assertRegex(first, r"^(@|def |async def |class )", f"{path.name}: {sym}")
+                name = re.search(r"(?:def|class) (\w+)", sym).group(1)
+                block = "\n".join(lines[a - 1:b])
+                self.assertIn(name, block, f"{path.name}: {sym}")
+                checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_regex_languages_have_line_numbers(self):
+        syms = map_workspace.extract_regex("// x\nexport function a(b) {}\n\nclass C {}\n", "js")
+        self.assertEqual(syms, ["export function a(b) [L2]", "class C [L4]"])
+        heads = map_workspace.extract_markdown("# A\ntext\n## B\n")
+        self.assertEqual(heads, ["# A [L1]", "  ## B [L3]"])
+
+
+class TestQuery(TempProject):
+    def build(self):
+        self.write("auth/jwt_tokens.py", "def create_access_token(user_id: int) -> str:\n"
+                   '    """Sign a JWT access token."""\n')
+        self.write("auth/login.py", "from auth.jwt_tokens import create_access_token\n"
+                   "def login(username: str, password: str):\n    pass\n")
+        self.write("billing/invoice.py", "class Invoice:\n    def total(self) -> float:\n        pass\n")
+        self.write("tests/test_tokens.py", "def test_create_access_token():\n    pass\n")
+        self.write("docs/auth.md", "# Authentication\n## Token refresh\n")
+
+    def test_ranking_and_output(self):
+        self.build()
+        code, out, _ = run_main(map_workspace, ["--path", str(self.root), "--query", "jwt access token"])
+        self.assertEqual(code, 0)
+        ranked = re.findall(r"### \d+\. `([^`]+)`", out)
+        self.assertEqual(ranked[0], "auth/jwt_tokens.py")
+        self.assertNotIn("billing/invoice.py", ranked)
+        self.assertLess(ranked.index("auth/jwt_tokens.py"), ranked.index("tests/test_tokens.py"))
+        self.assertIn("def create_access_token(user_id: int) -> str [L1-2] — Sign a JWT access token.", out)
+        self.assertIn("imported by: `auth/login.py`", out)
+        self.assertNotIn("class Invoice", out)
+
+    def test_top_limit_and_stopwords(self):
+        self.build()
+        _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--query",
+                                             "tolong perbaiki the login function", "--top", "1"])
+        self.assertEqual(re.findall(r"### \d+\. `([^`]+)`", out), ["auth/login.py"])
+        self.assertIn("terms: login", out)
+
+    def test_no_match_falls_back_to_full_map(self):
+        self.build()
+        _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--query", "kubernetes"])
+        self.assertIn("No file matched query", out)
+        self.assertIn("## Tree", out)
+
+    def test_empty_query_rejected(self):
+        code, _, err = run_main(map_workspace, ["--path", str(self.root), "--query", "  "])
+        self.assertEqual(code, 2)
+
+    def test_tokenize(self):
+        self.assertEqual(map_workspace.tokenize("getUserByID"), ["getuserbyid", "get", "user", "id"])  # "by" is a stopword
+        self.assertIn("parse", map_workspace.tokenize("parse_HTTPResponse"))
+        self.assertIn("http", map_workspace.tokenize("parse_HTTPResponse"))
+
+
+class TestSurgicalRead(TempProject):
+    def setUp(self):
+        super().setUp()
+        body = "\n".join(f"line {i}" for i in range(1, 201))
+        self.write("big.txt", body + "\n")
+        self.write("mod.py", SIG_SOURCE)
+        self.write("web.ts", "const a = 1\nexport function render(x: string) {\n  if (x) { return '}' }\n"
+                   "  // }\n  return x\n}\nexport const b = 2\n")
+        self.write("doc.md", "# Title\nintro\n## Setup\nstep\n### Detail\nmore\n## Usage\nuse\n")
+
+    def read(self, *args):
+        return run_main(surgical_read, list(args))
+
+    def test_range_with_context_and_header(self):
+        code, out, _ = self.read("--file", str(self.root / "big.txt"), "--start", "40", "--end", "42")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertIn("Showing Lines 35-47 of 200 total lines (target 40-42", lines[0])
+        self.assertEqual(lines[1], "35 : line 35")
+        self.assertEqual(lines[6], "40 | line 40")
+        self.assertEqual(lines[-1], "47 : line 47")
+        self.assertEqual(len(lines), 14)
+
+    def test_clamping_and_cap(self):
+        _, out, _ = self.read("--file", str(self.root / "big.txt"), "--start", "195", "--end", "999", "--context", "0")
+        self.assertIn("Showing Lines 195-200 of 200", out)
+        _, out, _ = self.read("--file", str(self.root / "big.txt"), "--start", "1", "--end", "200",
+                              "--context", "0", "--max-lines", "10")
+        self.assertIn("Continue with: --start 11 --end 200", out)
+        self.assertEqual(len(out.splitlines()), 12)
+
+    def test_default_span(self):
+        _, out, _ = self.read("--file", str(self.root / "big.txt"), "--start", "100", "--context", "0")
+        self.assertIn("target 100-179", out)
+
+    def test_python_symbol_lookup(self):
+        _, out, _ = self.read("--file", str(self.root / "mod.py"), "--symbol", "Repo.save", "--context", "0")
+        self.assertIn("target 13-18", out)
+        self.assertIn("13 |     async def save(", out)
+        _, out, _ = self.read("--file", str(self.root / "mod.py"), "--symbol", "top", "--context", "0")
+        self.assertIn("21 | @decorator(1)", out)
+
+    def test_brace_symbol_lookup_ignores_braces_in_strings_and_comments(self):
+        _, out, _ = self.read("--file", str(self.root / "web.ts"), "--symbol", "render", "--context", "0")
+        self.assertIn("target 2-6", out)
+
+    def test_markdown_section_lookup(self):
+        _, out, _ = self.read("--file", str(self.root / "doc.md"), "--symbol", "Setup", "--context", "0")
+        self.assertIn("target 3-6", out)
+
+    def test_errors(self):
+        code, out, _ = self.read("--file", str(self.root / "big.txt"), "--start", "500")
+        self.assertEqual(code, 1)
+        self.assertIn("past the end", out)
+        code, out, _ = self.read("--file", str(self.root / "big.txt"), "--start", "9", "--end", "3")
+        self.assertEqual(code, 1)
+        code, out, _ = self.read("--file", str(self.root / "missing.txt"), "--start", "1")
+        self.assertEqual(code, 2)
+        code, out, _ = self.read("--file", str(self.root / "mod.py"), "--symbol", "Rep")
+        self.assertEqual(code, 1)
+        self.assertIn("Did you mean: Repo", out)
+        code, out, _ = self.read("--file", str(self.root / "big.txt"))
+        self.assertEqual(code, 2)
+        (self.root / "bin.dat").write_bytes(b"\x00\x01binary")
+        code, out, _ = self.read("--file", str(self.root / "bin.dat"), "--start", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("binary", out)
+
+    def test_crlf_and_long_lines(self):
+        (self.root / "crlf.txt").write_bytes(b"a\r\nb\r\n" + b"x" * 900 + b"\r\n")
+        _, out, _ = self.read("--file", str(self.root / "crlf.txt"), "--start", "1", "--end", "3", "--context", "0")
+        self.assertIn("of 3 total lines", out)
+        self.assertIn("[+400 chars]", out)
+
+
+class TestCheckpointTelegraph(TempProject):
+    def cm(self, *args):
+        import checkpoint_manager
+        return run_main(checkpoint_manager, list(args) + ["--path", str(self.root)])
+
+    def test_archive_and_status(self):
+        self.cm("--init", "obj")
+        for i in range(15):
+            self.cm("--update", "--done", f"s{i}")
+        text = (self.root / ".cartographer_state.md").read_text(encoding="utf-8")
+        self.assertIn("## Archive", text)
+        self.assertIn("] s0", text)  # nothing lost
+        _, out, _ = self.cm("--status")
+        self.assertNotIn("] s0\n", out + "\n")
+        self.assertIn("+3 older completed steps archived", out)
+        _, out, _ = self.cm("--status", "--full")
+        self.assertIn("] s0", out)
+
+    def test_long_entry_warning(self):
+        self.cm("--init", "obj")
+        _, out, _ = self.cm("--update", "--note", "x" * 200)
+        self.assertIn("keep entries telegraphic", out)
+
+    def test_root_cause_pointer(self):
+        self.write("bad.py", "def f(x):\n    return (x +\n")
+        _, out, _ = self.cm("--verify", "--no-git", "--files", "bad.py")
+        self.assertIn("return (x +", out)
+        self.assertIn("^", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

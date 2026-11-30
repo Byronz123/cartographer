@@ -1,0 +1,2282 @@
+#!/usr/bin/env python3
+"""Cartographer workspace mapper.
+
+Produces a compact Markdown map of a project: entry points, suggested checks,
+dependencies, import hotspots, directory tree and code skeletons. Can also map
+only git-changed files (--changed) and report the blast radius of a file
+(--impact). Uses only the Python standard library. Works on Windows, macOS and
+Linux.
+"""
+
+import argparse
+import ast
+import fnmatch
+import hashlib
+import json
+import math
+import os
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import warnings
+from pathlib import Path
+
+BOM = chr(0xFEFF)  # UTF-8 byte order mark, stripped like CPython does
+
+__version__ = "1.5.0"
+SCHEMA_VERSION = 1  # JSON contract shared with the optional Rust engine (core/)
+CORE_NAME = "cartographer-core"
+CORE_TIMEOUT = 300
+ENGINES = ("auto", "python", "rust")
+CACHE_VERSION = 1
+CACHE_MIN_AGE_NS = 2_000_000_000  # files younger than 2 s are not cached (racy mtime)
+MAX_CACHE_BYTES = 64 * 1024 * 1024
+MAX_CACHE_FILES = 64  # one cache file per project root; oldest are pruned
+PARALLEL_MIN_FILES = 300  # below this, process start-up costs more than it saves
+MAX_WORKERS = 8
+SURVEY_DOC_CHARS = 60  # docstring tail length in the full survey map
+# (symbols per file, compact tree) tried in order until the full map fits --max-chars
+BUDGET_STEPS = ((25, False), (12, False), (6, False), (4, False), (3, False), (3, True), (1, True))
+RUST_MIN_MISSES = 200  # with a warm cache, use the Rust engine only for big rescans
+
+DEFAULT_IGNORES = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
+    ".next", ".idea", ".vscode", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    ".tox", ".cache", "coverage", ".turbo", "target", ".svelte-kit", ".nuxt",
+    ".gradle", ".terraform", "vendor", "bower_components", ".parcel-cache",
+}
+IGNORED_FILES = {".cartographer_state.md", ".DS_Store", "Thumbs.db"}
+BINARY_EXT = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".pdf", ".zip",
+    ".tar", ".gz", ".7z", ".rar", ".exe", ".dll", ".so", ".dylib", ".bin",
+    ".pyc", ".pyo", ".class", ".jar", ".woff", ".woff2", ".ttf", ".otf",
+    ".mp3", ".mp4", ".mov", ".avi", ".wav", ".lock", ".db", ".sqlite",
+    ".lockb", ".wasm", ".map",
+}
+MANIFESTS = {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "requirements.txt"}
+MAX_FILE_BYTES = 512 * 1024
+MAX_SYMBOLS_PER_FILE = 25
+MAX_LIST = 30
+UNLIMITED_DEPTH = 64
+
+JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+REGEX_RULES = {ext: "js" for ext in JS_EXTS}
+REGEX_RULES.update({".go": "go", ".rs": "rs"})
+
+ENTRY_NAMES = {
+    "main.py", "__main__.py", "app.py", "manage.py", "wsgi.py", "asgi.py",
+    "cli.py", "server.py", "run.py", "main.go", "main.rs", "lib.rs",
+    "index.js", "index.ts", "index.jsx", "index.tsx", "main.js", "main.ts",
+    "main.jsx", "main.tsx", "server.js", "server.ts", "app.js", "app.ts",
+    "app.jsx", "app.tsx",
+}
+INFRA_NAMES = {
+    "Dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml",
+    "compose.yaml", "Makefile", "justfile", "Procfile", "tox.ini", "noxfile.py",
+    ".env.example", "tsconfig.json", "vite.config.ts", "vite.config.js",
+    "next.config.js", "next.config.mjs", "webpack.config.js", "setup.py",
+    "setup.cfg", "pytest.ini", "jest.config.js", "jest.config.ts",
+    "vitest.config.ts", "vitest.config.js",
+}
+TEST_DIRS = {"tests", "test", "__tests__", "spec"}
+TEST_FILE_RE = re.compile(
+    r"^(test_.+\.py|.+_test\.py|.+_test\.go|.+\.(test|spec)\.[cm]?[jt]sx?"
+    r"|.+Tests?\.(java|kt|cs|swift|php)|.+(_spec|_test)\.rb)$"
+)
+# Build files that imply a standard check command (path-independent).
+BUILD_CHECKS = {
+    "pom.xml": ["mvn -q test"],
+    "build.gradle": ["./gradlew test"],
+    "build.gradle.kts": ["./gradlew test"],
+    "composer.json": ["composer test"],
+    "Gemfile": ["bundle exec rake test"],
+    "Package.swift": ["swift build", "swift test"],
+}
+
+JS_PATTERNS = [
+    re.compile(r"^\s*export\s+default\s+(?:async\s+)?(?:function|class)\s*\*?\s*([A-Za-z_$][\w$]*)?"),
+    re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*(\([^)]*\))?"),
+    re.compile(r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"),
+    re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)"),
+    re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=]*>)?\s*="),
+    re.compile(r"^\s*(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)"),
+    re.compile(r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)"),
+]
+JS_KINDS = ["export default", "function", "class", "interface", "type", "enum", "export const"]
+JS_IMPORT_RE = re.compile(
+    r"""(?:^|[^\w$.])(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"\n]+)['"]"""
+    r"""|(?:^|[^\w$.])import\s*['"]([^'"\n]+)['"]"""
+    r"""|(?:^|[^\w$.])(?:require|import)\s*\(\s*['"]([^'"\n]+)['"]\s*\)""",
+    re.M,
+)
+GO_PATTERNS = [
+    (re.compile(r"^func\s+(\([^)]*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(\([^)]*\))"), "func"),
+    (re.compile(r"^type\s+([A-Za-z_]\w*)(?:\[[^\]]*\])?\s+struct\b"), "struct"),
+    (re.compile(r"^type\s+([A-Za-z_]\w*)(?:\[[^\]]*\])?\s+interface\b"), "interface"),
+]
+GO_IMPORT_SINGLE = re.compile(r'^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"', re.M)
+GO_IMPORT_BLOCK = re.compile(r"^\s*import\s*\((.*?)\)", re.M | re.S)
+GO_IMPORT_LINE = re.compile(r'^\s*(?:[\w.]+\s+)?"([^"]+)"', re.M)
+RS_PATTERNS = [
+    (re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*(\([^)]*\))?"), "fn"),
+    (re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)"), "struct"),
+    (re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)"), "enum"),
+    (re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([A-Za-z_]\w*)"), "trait"),
+    (re.compile(r"^\s*impl(?:<[^>]*>)?\s+([A-Za-z_][\w:<>, ']*)"), "impl"),
+]
+MD_HEADING = re.compile(r"^(#{1,2})\s+(.+?)\s*#*\s*$")
+PY_MAIN_GUARD = re.compile(r"""^if\s+__name__\s*==\s*['"]__main__['"]\s*:""", re.M)
+
+
+# --------------------------------------------------------------------------- #
+# Small helpers
+# --------------------------------------------------------------------------- #
+def is_test_path(rel):
+    parts = rel.split("/")
+    return bool(TEST_FILE_RE.match(parts[-1])) or any(p in TEST_DIRS for p in parts[:-1])
+
+
+def short_list(values, limit=MAX_LIST):
+    values = list(values)
+    if len(values) <= limit:
+        return ", ".join(f"`{v}`" for v in values)
+    return ", ".join(f"`{v}`" for v in values[:limit]) + f" … +{len(values) - limit} more"
+
+
+def read_text(path):
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    # A UTF-8 BOM (common on Windows) is not part of the source: CPython's own
+    # tokenizer drops it when reading files, so we must too.
+    return text[1:] if text.startswith(BOM) else text
+
+
+def to_rel(root, path_str):
+    """Convert a user/git path to a POSIX path relative to root, or None if outside."""
+    root = Path(root).resolve()
+    candidates = []
+    p = Path(path_str)
+    if p.is_absolute():
+        candidates.append(p)
+    else:
+        candidates.append(root / p)
+        candidates.append(Path.cwd() / p)
+    fallback = None
+    for cand in candidates:
+        try:
+            rel = os.path.relpath(str(cand.resolve()), str(root))
+        except ValueError:  # different drive on Windows
+            continue
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+            continue
+        rel = Path(rel).as_posix()
+        if cand.exists():
+            return rel
+        if fallback is None:
+            fallback = rel
+    return fallback
+
+
+# --------------------------------------------------------------------------- #
+# git integration
+# --------------------------------------------------------------------------- #
+def run_git(root, args):
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(root)] + args,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    return res.stdout.decode("utf-8", errors="replace")
+
+
+def git_changed_files(root, ref="HEAD"):
+    """Return changed + untracked paths (POSIX, relative to root).
+
+    Returns None when root is not inside a git work tree.
+    Raises ValueError when `ref` is invalid.
+    """
+    root = Path(root).resolve()
+    top = run_git(root, ["rev-parse", "--show-toplevel"])
+    if top is None:
+        return None
+    top = Path(top.strip())
+    raw = []
+    if ref == "HEAD":
+        out = run_git(root, ["status", "--porcelain=v1", "-z", "-uall"])
+        if out is None:
+            return None
+        records = out.split("\0")
+        i = 0
+        while i < len(records):
+            rec = records[i]
+            i += 1
+            if len(rec) < 4:
+                continue
+            status, path = rec[:2], rec[3:]
+            if "R" in status or "C" in status:
+                i += 1  # skip the original path of a rename/copy
+            raw.append(path)
+    else:
+        if ref.startswith("-") or not re.match(r"^[\w./@~^{}:+-]+$", ref):
+            raise ValueError(f"invalid git ref: {ref!r}")
+        out = run_git(root, ["diff", "--name-only", "-z", ref, "--"])
+        if out is None:
+            raise ValueError(f"git could not diff against ref {ref!r}")
+        raw.extend(p for p in out.split("\0") if p)
+        untracked = run_git(root, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])
+        if untracked:
+            raw.extend(p for p in untracked.split("\0") if p)
+    result = []
+    for p in raw:
+        rel = to_rel(root, str(top / p))
+        if rel and rel not in result:
+            result.append(rel)
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# .gitignore support
+# --------------------------------------------------------------------------- #
+class GitIgnore:
+    """Minimal .gitignore matcher (root file only, common syntax)."""
+
+    def __init__(self, root):
+        self.rules = []  # (pattern, negate, dir_only, anchored)
+        path = Path(root) / ".gitignore"
+        if not path.is_file():
+            return
+        try:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            negate = line.startswith("!")
+            if negate:
+                line = line[1:]
+            dir_only = line.endswith("/")
+            line = line.rstrip("/")
+            anchored = line.startswith("/") or "/" in line
+            line = line.lstrip("/")
+            if line.startswith("**/"):
+                line = line[3:]
+                anchored = "/" in line
+            if line:
+                self.rules.append((line, negate, dir_only, anchored))
+
+    def ignored(self, rel_path, is_dir):
+        rel = rel_path.replace(os.sep, "/")
+        name = rel.rsplit("/", 1)[-1]
+        result = False
+        for pattern, negate, dir_only, anchored in self.rules:
+            if dir_only and not is_dir:
+                continue
+            if anchored:
+                hit = fnmatch.fnmatchcase(rel, pattern)
+            else:
+                hit = fnmatch.fnmatchcase(name, pattern)
+            if hit:
+                result = not negate
+        return result
+
+
+# --------------------------------------------------------------------------- #
+# Extractors
+# --------------------------------------------------------------------------- #
+_STR_START = re.compile(r"""(?i)(?:rb|br|fr|rf|[rubf])?('''|\"\"\"|'|")""")
+MAX_SIGNATURE = 160
+
+
+def _skip_string(src, k, quote):
+    """Return the index just past a string literal whose opening quote ends at k."""
+    n = len(src)
+    while k < n:
+        c = src[k]
+        if c == "\\":
+            k += 2
+            continue
+        if src.startswith(quote, k):
+            return k + len(quote)
+        if len(quote) == 1 and c == "\n":
+            return k  # unterminated single-line string: stop at end of line
+        k += 1
+    return n
+
+
+def _scan_header(src, k):
+    """Collect a def/class header from index k up to its ':' at bracket depth 0.
+
+    Strings are kept verbatim; comments and line continuations are dropped.
+    Returns the header text, or None when no terminating ':' exists.
+    """
+    n = len(src)
+    out = []
+    depth = 0
+    while k < n:
+        c = src[k]
+        if c == "#":
+            while k < n and src[k] != "\n":
+                k += 1
+            continue
+        if c == "\\" and k + 1 < n and src[k + 1] == "\n":
+            out.append(" ")
+            k += 2
+            continue
+        if c in "'\"rRuUbBfF":
+            prev = src[k - 1] if k else ""
+            if not (prev.isalnum() or prev == "_"):
+                m = _STR_START.match(src, k)
+                if m:
+                    end = _skip_string(src, m.end(), m.group(1))
+                    out.append(src[k:end])
+                    k = end
+                    continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:  # drop a trailing comma left by multi-line parameter lists
+                while out and out[-1].isspace():
+                    out.pop()
+                if out and out[-1] == ",":
+                    out.pop()
+        elif c == ":" and depth <= 0:
+            return "".join(out)
+        out.append(c)
+        k += 1
+    return None
+
+
+def _clean_signature(text, is_method):
+    sig = re.sub(r"\s+", " ", text).strip()
+    sig = re.sub(r"([(\[]) ", r"\1", sig)
+    sig = re.sub(r" ([)\],])", r"\1", sig)
+    if is_method:
+        for first in ("(self", "(cls"):
+            rest = sig[len(first):]
+            if sig.startswith(first) and rest[:1] in (",", ")"):
+                if rest.startswith(", "):
+                    rest = rest[2:]
+                elif rest.startswith(","):
+                    rest = rest[1:]
+                sig = "(" + rest
+                break
+    if len(sig) > MAX_SIGNATURE:
+        sig = sig[: MAX_SIGNATURE - 1] + "…"
+    return sig
+
+
+def _is_ident(ch):
+    return ch.isalnum() or ch == "_"
+
+
+def _find_decl(src, start, keywords, name):
+    """Index just after `<kw1> <kw2> ... NAME` at or after start (keywords as whole words), or -1."""
+    i = start
+    n = len(name)
+    while True:
+        idx = src.find(name, i)
+        if idx < 0:
+            return -1
+        i = idx + 1
+        if idx + n < len(src) and _is_ident(src[idx + n]):
+            continue
+        pos = idx
+        ok = True
+        for kw in reversed(keywords):
+            j = pos
+            while j > 0 and src[j - 1].isspace():
+                j -= 1
+            if j == pos or j < len(kw) or src[j - len(kw):j] != kw:
+                ok = False
+                break
+            pos = j - len(kw)
+            if pos > 0 and _is_ident(src[pos - 1]):
+                ok = False
+                break
+        if ok:
+            return idx + n
+
+
+def _signature(src, start, keywords, name, is_method):
+    """Signature text (params + return type, or class bases) of the def/class at or after start."""
+    k = _find_decl(src, start, keywords, name)
+    if k < 0:
+        return ""
+    while k < len(src) and src[k] in " \t":
+        k += 1
+    if k < len(src) and src[k] == "[":  # PEP 695 type parameters
+        depth = 0
+        while k < len(src):
+            if src[k] == "[":
+                depth += 1
+            elif src[k] == "]":
+                depth -= 1
+                if depth == 0:
+                    k += 1
+                    break
+            k += 1
+    header = _scan_header(src, k)
+    return _clean_signature(header, is_method) if header is not None else ""
+
+
+def _line_span(a, b):
+    return f" [L{a}]" if a == b else f" [L{a}-{b}]"
+
+
+def _first_doc_line(node):
+    doc = ast.get_docstring(node)
+    if not doc:
+        return ""
+    line = doc.strip().splitlines()[0].strip()
+    return " — " + (line[:80] + "…" if len(line) > 80 else line)
+
+
+_BLOCK_FIELDS = ("body", "handlers", "orelse", "finalbody")  # source order
+
+
+def _shallow_statements(stmts):
+    """Yield module-level statements, descending into if/try/with blocks only.
+
+    Much faster than ast.walk on large files; imports inside functions are
+    lazy imports and rarely matter for the dependency map.
+    """
+    stack = list(reversed(stmts))
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        # Push in reverse so statements pop in source order (matches the Rust engine).
+        for field in reversed(_BLOCK_FIELDS):
+            children = getattr(node, field, None)
+            if isinstance(children, list):
+                stack.extend(reversed([c for c in children if isinstance(c, ast.AST)]))
+
+
+def split_lines(text):
+    """Editor line numbering: split on '\\n' only (text already has universal newlines)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def extract_python(text):
+    """Return (symbols, imports, has_main_guard)."""
+    try:
+        with warnings.catch_warnings():
+            # Scanned files may contain e.g. invalid escape sequences; their
+            # SyntaxWarnings must not leak into the agent's output.
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError) as exc:
+        line = getattr(exc, "lineno", None)
+        return [f"⚠ syntax error{' line ' + str(line) if line else ''} (could not parse)"], [], False
+    except (RecursionError, MemoryError):
+        return ["⚠ too deeply nested to parse (could not parse)"], [], False
+    lines = text.split("\n")
+    line_starts = [0]
+    for line in lines[:-1]:
+        line_starts.append(line_starts[-1] + len(line) + 1)
+
+    def offset(node):
+        line = lines[node.lineno - 1]
+        col = len(line.encode("utf-8")[: node.col_offset].decode("utf-8", "ignore"))
+        return line_starts[node.lineno - 1] + col
+
+    def span(node):
+        first = min([node.lineno] + [d.lineno for d in node.decorator_list])
+        return _line_span(first, node.end_lineno or node.lineno)
+
+    def func(node, is_method):
+        is_async = isinstance(node, ast.AsyncFunctionDef)
+        keywords = ("async", "def") if is_async else ("def",)
+        sig = _signature(text, offset(node), keywords, node.name, is_method)
+        prefix = "async def " if is_async else "def "
+        return f"{prefix}{node.name}{sig}{span(node)}{_first_doc_line(node)}"
+
+    symbols = []
+    mod_doc = _first_doc_line(tree)
+    if mod_doc:
+        symbols.append("module" + mod_doc)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            bases = _signature(text, offset(node), ("class",), node.name, False)
+            symbols.append(f"class {node.name}{bases}{span(node)}{_first_doc_line(node)}")
+            for sub in node.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if sub.name.startswith("_") and sub.name != "__init__":
+                        continue
+                    symbols.append("  ." + func(sub, True))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            symbols.append(func(node, False))
+    imports = []
+    for node in _shallow_statements(tree.body):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append(("import", 0, alias.name, ()))
+        elif isinstance(node, ast.ImportFrom):
+            names = tuple(a.name for a in node.names if a.name != "*")
+            imports.append(("from", node.level or 0, node.module or "", names))
+    return symbols, imports, bool(PY_MAIN_GUARD.search(text))
+
+
+_MODS_JAVA = r"(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp|synchronized|native|default|transient|volatile)\s+)*"
+_MODS_CS = r"(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|unsafe|new|file|ref|async|override|virtual|extern|required)\s+)*"
+_MODS_KT = r"(?:(?:public|private|protected|internal|open|abstract|sealed|data|inline|value|enum|annotation|override|suspend|inner|companion|operator|infix|tailrec|external|actual|expect|private\(set\))\s+)*"
+_MODS_SWIFT = r"(?:(?:public|private|fileprivate|internal|open|final|static|class|override|mutating|nonmutating|convenience|required|indirect|@\w+(?:\([^)]*\))?)\s+)*"
+_MODS_PHP = r"(?:(?:public|protected|private|static|abstract|final|readonly)\s+)*"
+
+# Words that look like a return type or a name in a call/statement, never a declaration.
+_NOT_DECL = {
+    "return", "new", "else", "throw", "throws", "case", "if", "while", "for", "foreach", "switch",
+    "catch", "synchronized", "do", "try", "await", "yield", "goto", "break", "continue", "in", "is",
+    "as", "sizeof", "typeof", "nameof", "using", "lock", "fixed", "checked", "unchecked", "delete",
+    "var", "val", "let", "const", "default", "assert", "when", "where", "super", "this", "echo",
+    "print", "import", "package", "namespace",
+}
+
+# (kind, regex, name group, signature group or 0, type-token group for _NOT_DECL or 0)
+LANG_PATTERNS = {
+    "java": [
+        ("type", re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*" + _MODS_JAVA + r"(class|interface|enum|record|@interface)\s+([A-Za-z_$][\w$]*)"), 2, 0, 1),
+        ("method", re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*" + _MODS_JAVA + r"(?:<[^>]*>\s+)?([\w$.]+(?:<[^>]*>)?(?:\[\])*)\s+([A-Za-z_$][\w$]*)\s*(\([^)]*\)?)"), 2, 3, 1),
+        ("ctor", re.compile(r"^\s*(?:public|protected|private)\s+([A-Z][\w$]*)\s*(\([^)]*\)?)"), 1, 2, 0),
+    ],
+    "cs": [
+        ("type", re.compile(r"^\s*(?:\[[^\]]*\]\s*)*" + _MODS_CS + r"(class|interface|struct|enum|record(?:\s+struct|\s+class)?|namespace)\s+([A-Za-z_][\w.]*)"), 2, 0, 1),
+        ("method", re.compile(r"^\s*(?:\[[^\]]*\]\s*)*" + _MODS_CS + r"([\w.]+(?:<[^>]*>)?\??(?:\[\])*)\s+([A-Za-z_][\w]*)\s*(?:<[^>]*>)?\s*(\([^)]*\)?)"), 2, 3, 1),
+    ],
+    "kt": [
+        ("type", re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*" + _MODS_KT + r"(class|interface|object)\s+([A-Za-z_][\w]*)"), 2, 0, 1),
+        ("fun", re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*" + _MODS_KT + r"fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_][\w]*)\s*(\([^)]*\)?)"), 1, 2, 0),
+    ],
+    "swift": [
+        ("type", re.compile(r"^\s*" + _MODS_SWIFT + r"(class|struct|enum|protocol|extension|actor)\s+([A-Za-z_][\w.]*)"), 2, 0, 1),
+        ("func", re.compile(r"^\s*" + _MODS_SWIFT + r"func\s+([A-Za-z_][\w]*)\s*(?:<[^>]*>)?\s*(\([^)]*\)?)"), 1, 2, 0),
+    ],
+    "php": [
+        ("type", re.compile(r"^\s*" + _MODS_PHP + r"(class|interface|trait|enum)\s+([A-Za-z_][\w]*)"), 2, 0, 1),
+        ("function", re.compile(r"^\s*" + _MODS_PHP + r"function\s+&?\s*([A-Za-z_][\w]*)\s*(\([^)]*\)?)"), 1, 2, 0),
+    ],
+    "rb": [
+        ("type", re.compile(r"^\s*(class|module)\s+([A-Z][\w:]*)"), 2, 0, 1),
+        ("def", re.compile(r"^\s*def\s+((?:self\.)?[\w?!=\[\]+\-*/<>%]+)\s*(\([^)]*\)?)?"), 1, 2, 0),
+    ],
+}
+REGEX_RULES.update({
+    ".java": "java", ".cs": "cs", ".kt": "kt", ".kts": "kt", ".swift": "swift", ".php": "php", ".rb": "rb",
+})
+CHAR_LITERAL_LANGS = {"rs", "go", "java", "cs", "kt", "swift"}
+_CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
+MAIN_PATTERNS = {
+    "java": re.compile(r"\bstatic\s+void\s+main\s*\("),
+    "cs": re.compile(r"\bstatic\s+(?:async\s+)?(?:void|int|Task(?:<int>)?)\s+Main\s*\("),
+    "kt": re.compile(r"^\s*fun\s+main\s*\(", re.M),
+    "swift": re.compile(r"^\s*@main\b", re.M),
+}
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def block_end(lines, start, lang):
+    """0-based index of the last line of the block that starts at `start`.
+
+    Brace languages: matching '}' (strings, char literals, comments and multi-line
+    `...` / \"\"\"...\"\"\" strings skipped). Ruby: the `end` at the same indentation.
+    A declaration ending in ';' before any '{' is a one-line block.
+    """
+    if lang == "rb":
+        ind = _indent(lines[start])
+        for i in range(start + 1, len(lines)):
+            text = lines[i].strip()
+            if text and _indent(lines[i]) <= ind:
+                return i if text == "end" or text.startswith("end ") or text.startswith("end#") else start
+        return start
+    depth = 0
+    opened = False
+    in_block = False
+    mquote = None
+    for i in range(start, len(lines)):
+        line = lines[i]
+        k = 0
+        n = len(line)
+        quote = None
+        while k < n:
+            c = line[k]
+            if in_block:
+                if line.startswith("*/", k):
+                    in_block = False
+                    k += 2
+                else:
+                    k += 1
+                continue
+            if mquote:
+                if c == "\\":
+                    k += 2
+                elif line.startswith(mquote, k):
+                    k += len(mquote)
+                    mquote = None
+                else:
+                    k += 1
+                continue
+            if quote:
+                if c == "\\":
+                    k += 2
+                    continue
+                if c == quote:
+                    quote = None
+                k += 1
+                continue
+            if line.startswith("//", k) or (lang == "php" and c == "#"):
+                break
+            if line.startswith("/*", k):
+                in_block = True
+                k += 2
+                continue
+            if line.startswith('"""', k):
+                mquote = '"""'
+                k += 3
+                continue
+            if c == "`":
+                mquote = "`"
+            elif c == '"':
+                quote = '"'
+            elif c == "'":
+                if lang in CHAR_LITERAL_LANGS:
+                    m = _CHAR_LITERAL.match(line, k)
+                    k += m.end() - k if m else 1  # char literal, or a Rust lifetime 'a
+                    continue
+                quote = "'"
+            elif c == "{":
+                depth += 1
+                opened = True
+            elif c == "}":
+                depth -= 1
+                if opened and depth <= 0:
+                    return i
+            k += 1
+        if not opened and line.rstrip().endswith(";"):
+            return i
+    return len(lines) - 1 if opened else start
+
+
+def _with_ranges(lines, found, lang):
+    """found: [(0-based line, text)] -> 'text [La-b]'; a block never runs into the next
+    declaration at the same or a shallower indentation (guards unbalanced braces)."""
+    out = []
+    for idx, (start, text) in enumerate(found):
+        end = block_end(lines, start, lang)
+        ind = _indent(lines[start])
+        for nxt, _ in found[idx + 1:]:
+            if nxt > start and _indent(lines[nxt]) <= ind:
+                end = min(end, nxt - 1)
+                break
+        while end > start and not lines[end].strip():
+            end -= 1
+        end = max(end, start)
+        out.append(f"{text} [L{start + 1}]" if end == start else f"{text} [L{start + 1}-{end + 1}]")
+    return out
+
+
+def extract_regex(text, lang):
+    lines = split_lines(text)
+    found = []
+    for i, line in enumerate(lines):
+        if lang == "js":
+            for kind, pattern in zip(JS_KINDS, JS_PATTERNS):
+                m = pattern.match(line)
+                if m:
+                    name = m.group(1) or "(anonymous)"
+                    sig = ""
+                    if kind == "function" and m.lastindex and m.lastindex >= 2 and m.group(2):
+                        sig = m.group(2)
+                    exported = ""
+                    if line.lstrip().startswith("export") and kind not in ("export default", "export const"):
+                        exported = "export "
+                    found.append((i, f"{exported}{kind} {name}{sig}"))
+                    break
+        elif lang == "go":
+            for pattern, kind in GO_PATTERNS:
+                m = pattern.match(line)
+                if m:
+                    if kind == "func":
+                        recv = (m.group(1) or "").strip()
+                        found.append((i, f"func {recv + ' ' if recv else ''}{m.group(2)}{m.group(3)}"))
+                    else:
+                        found.append((i, f"{kind} {m.group(1)}"))
+                    break
+        elif lang == "rs":
+            for pattern, kind in RS_PATTERNS:
+                m = pattern.match(line)
+                if m:
+                    sig = ""
+                    if kind == "fn" and m.lastindex and m.lastindex >= 2 and m.group(2):
+                        sig = m.group(2)
+                    found.append((i, f"{kind} {m.group(1).strip()}{sig}"))
+                    break
+        else:
+            for kind, pattern, name_g, sig_g, type_g in LANG_PATTERNS[lang]:
+                m = pattern.match(line)
+                if not m:
+                    continue
+                name = m.group(name_g)
+                if name in _NOT_DECL or (type_g and kind != "type" and m.group(type_g) in _NOT_DECL):
+                    continue
+                if kind in ("method", "ctor") and line.rstrip().endswith(";") and "=>" not in line:
+                    continue  # a call or abstract declaration (expression bodies `=> x;` are kept)
+                sig = re.sub(r"\s+", " ", m.group(sig_g) or "") if sig_g else ""
+                if len(sig) > MAX_SIGNATURE:
+                    sig = sig[: MAX_SIGNATURE - 1] + "…"
+                if kind == "type":
+                    label = f"{' '.join(m.group(type_g).split())} {name}"
+                elif kind in ("method", "ctor"):
+                    label = f"{name}{sig}"
+                else:
+                    label = f"{kind} {name}{sig}"
+                found.append((i, ("  ." + label) if _indent(line) and kind != "type" else label))
+                break
+    return _with_ranges(lines, found, lang)
+
+
+def extract_js_imports(text):
+    specs = []
+    for m in JS_IMPORT_RE.finditer(text):
+        spec = m.group(1) or m.group(2) or m.group(3)
+        if spec and spec not in specs:
+            specs.append(spec)
+    return specs
+
+
+def extract_go_imports(text):
+    specs = list(GO_IMPORT_SINGLE.findall(text))
+    for block in GO_IMPORT_BLOCK.findall(text):
+        specs.extend(GO_IMPORT_LINE.findall(block))
+    return list(dict.fromkeys(specs))
+
+
+def extract_markdown(text):
+    out = []
+    in_code = False
+    for number, line in enumerate(split_lines(text), 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m = MD_HEADING.match(line)
+        if m:
+            indent = "  " if len(m.group(1)) == 2 else ""
+            out.append(f"{indent}{m.group(1)} {m.group(2)} [L{number}]")
+    return out
+
+
+def _toml_section_keys(text, section_names):
+    keys = []
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            current = line.strip("[]").strip()
+            continue
+        if current in section_names:
+            m = re.match(r'^"?([A-Za-z0-9_.\-]+)"?\s*=', line)
+            if m:
+                keys.append(m.group(1))
+    return keys
+
+
+def _toml_section_pairs(text, section_name):
+    pairs = []
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            current = line.strip("[]").strip()
+            continue
+        if current == section_name:
+            m = re.match(r'^"?([A-Za-z0-9_.\-]+)"?\s*=\s*"([^"]*)"', line)
+            if m:
+                pairs.append((m.group(1), m.group(2)))
+    return pairs
+
+
+def _pyproject_deps(text):
+    found = []
+    in_list = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if re.match(r"^(dependencies|requires)\s*=\s*\[", line):
+            in_list = True
+            line = line.split("[", 1)[1]
+        if in_list:
+            found.extend(re.findall(r'"([A-Za-z0-9_.\-]+)', line))
+            if "]" in re.sub(r'"[^"]*"', "", line):
+                in_list = False
+    found.extend(_toml_section_keys(text, {"tool.poetry.dependencies", "tool.poetry.group.dev.dependencies"}))
+    return [d for d in dict.fromkeys(found) if d.lower() != "python"]
+
+
+def extract_manifest(name, text):
+    """Return (dependency lines, entry hints)."""
+    deps = []
+    entries = []
+    try:
+        if name == "package.json":
+            data = json.loads(text)
+            for key, label in (("dependencies", "deps"), ("devDependencies", "dev"), ("peerDependencies", "peer")):
+                section = data.get(key) or {}
+                if section:
+                    deps.append(f"{label}: " + ", ".join(sorted(section)))
+            scripts = data.get("scripts") or {}
+            if scripts:
+                deps.append("scripts: " + ", ".join(sorted(scripts)))
+            for key in ("main", "module", "types"):
+                if isinstance(data.get(key), str):
+                    entries.append(f"package.json `{key}` → {data[key]}")
+            binv = data.get("bin")
+            if isinstance(binv, str):
+                entries.append(f"package.json `bin` → {binv}")
+            elif isinstance(binv, dict):
+                for k, v in binv.items():
+                    entries.append(f"package.json `bin.{k}` → {v}")
+        elif name == "pyproject.toml":
+            found = _pyproject_deps(text)
+            if found:
+                deps.append("deps: " + ", ".join(found))
+            for section in ("project.scripts", "tool.poetry.scripts"):
+                for k, v in _toml_section_pairs(text, section):
+                    entries.append(f"console script `{k}` → {v}")
+        elif name == "Cargo.toml":
+            main = _toml_section_keys(text, {"dependencies"})
+            dev = _toml_section_keys(text, {"dev-dependencies"})
+            if main:
+                deps.append("deps: " + ", ".join(main))
+            if dev:
+                deps.append("dev: " + ", ".join(dev))
+        elif name == "go.mod":
+            found = []
+            in_block = False
+            for raw in text.splitlines():
+                line = raw.strip()
+                if line.startswith("module "):
+                    deps.append("module: " + line.split(None, 1)[1])
+                elif line.startswith("require ("):
+                    in_block = True
+                elif in_block and line == ")":
+                    in_block = False
+                elif in_block and line and not line.startswith("//"):
+                    found.append(line.split()[0])
+                elif line.startswith("require "):
+                    found.append(line.split()[1])
+            if found:
+                deps.append("deps: " + ", ".join(found))
+        elif name == "requirements.txt":
+            found = []
+            for raw in text.splitlines():
+                line = raw.strip()
+                if line and not line.startswith(("#", "-")):
+                    found.append(re.split(r"[<>=!~;\[ ]", line, 1)[0])
+            if found:
+                deps.append("deps: " + ", ".join(found))
+    except (ValueError, IndexError, AttributeError):
+        deps.append("⚠ could not parse manifest")
+    return deps, entries
+
+
+def analyze(path, rel):
+    """Return info dict for one file."""
+    info = {"symbols": [], "imports": [], "main": False, "manifest": False, "text": None}
+    name = path.name
+    ext = path.suffix.lower()
+    if name in MANIFESTS:
+        text = read_text(path)
+        if text is not None:
+            info["manifest"] = True
+            info["text"] = text
+            info["symbols"], info["entries"] = extract_manifest(name, text)
+        return info
+    if ext not in (".py", ".md") and ext not in REGEX_RULES:
+        return info
+    text = read_text(path)
+    if text is None:
+        return info
+    if ext == ".py":
+        info["symbols"], info["imports"], info["main"] = extract_python(text)
+    elif ext == ".md":
+        info["symbols"] = extract_markdown(text)
+    else:
+        lang = REGEX_RULES[ext]
+        info["symbols"] = extract_regex(text, lang)
+        if lang == "js":
+            info["imports"] = extract_js_imports(text)
+        elif lang == "go":
+            info["imports"] = extract_go_imports(text)
+            info["main"] = bool(re.search(r"^package\s+main\b", text, re.M)) and bool(
+                re.search(r"^func\s+main\s*\(", text, re.M)
+            )
+        elif lang == "rs":
+            info["main"] = bool(re.search(r"^\s*fn\s+main\s*\(", text, re.M))
+        elif lang in MAIN_PATTERNS:
+            info["main"] = bool(MAIN_PATTERNS[lang].search(text))
+    return info
+
+
+def cap_symbols(syms, limit=MAX_SYMBOLS_PER_FILE):
+    if len(syms) > limit:
+        return syms[:limit] + [f"… +{len(syms) - limit} more"]
+    return syms
+
+
+# --------------------------------------------------------------------------- #
+# Import graph
+# --------------------------------------------------------------------------- #
+def go_node(rel):
+    d = posixpath.dirname(rel)
+    return f"{d}/*.go" if d else "*.go"
+
+
+def build_graph(infos):
+    """Return dict: target node -> set of importer files."""
+    files = set(infos)
+    py_full = {}
+    py_short = {}
+    for rel in files:
+        if not rel.endswith(".py"):
+            continue
+        parts = rel[:-3].split("/")
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        if not parts:
+            continue
+        py_full[".".join(parts)] = rel
+        for i in range(1, len(parts)):
+            py_short.setdefault(".".join(parts[i:]), set()).add(rel)
+
+    def py_lookup(dotted, exact=False):
+        if not dotted:
+            return None
+        if dotted in py_full:
+            return py_full[dotted]
+        if exact:
+            return None
+        cands = py_short.get(dotted)
+        if cands and len(cands) == 1:
+            return next(iter(cands))
+        return None
+
+    def py_lookup_prefixes(dotted):
+        parts = dotted.split(".")
+        while parts:
+            hit = py_lookup(".".join(parts))
+            if hit:
+                return hit
+            parts = parts[:-1]
+        return None
+
+    go_modules = []
+    for rel, info in infos.items():
+        if posixpath.basename(rel) == "go.mod" and info.get("text"):
+            m = re.search(r"^module\s+(\S+)", info["text"], re.M)
+            if m:
+                go_modules.append((posixpath.dirname(rel), m.group(1)))
+    go_dirs = {posixpath.dirname(r) for r in files if r.endswith(".go")}
+
+    graph = {}
+
+    def add(target, importer):
+        if target and target != importer:
+            graph.setdefault(target, set()).add(importer)
+
+    for rel, info in infos.items():
+        imports = info.get("imports") or []
+        if rel.endswith(".py"):
+            pkg = rel.split("/")[:-1]
+            for kind, level, module, names in imports:
+                if kind == "import":
+                    add(py_lookup_prefixes(module), rel)
+                    continue
+                if level == 0:
+                    hits = [py_lookup(f"{module}.{n}") for n in names]
+                    hits = [h for h in hits if h]
+                    if hits:
+                        for h in hits:
+                            add(h, rel)
+                    else:
+                        add(py_lookup_prefixes(module), rel)
+                else:
+                    up = level - 1
+                    if up > len(pkg):
+                        continue
+                    base = pkg[: len(pkg) - up] if up else list(pkg)
+                    if module:
+                        base = base + module.split(".")
+                    hits = [py_lookup(".".join(base + [n]), exact=True) for n in names]
+                    hits = [h for h in hits if h]
+                    if hits:
+                        for h in hits:
+                            add(h, rel)
+                    else:
+                        add(py_lookup(".".join(base), exact=True), rel)
+        elif rel.endswith(JS_EXTS):
+            for spec in imports:
+                add(resolve_js(rel, spec, files), rel)
+        elif rel.endswith(".go"):
+            for spec in imports:
+                for moddir, modname in go_modules:
+                    if spec == modname or spec.startswith(modname + "/"):
+                        sub = spec[len(modname):].lstrip("/")
+                        d = posixpath.join(moddir, sub) if moddir else sub
+                        d = posixpath.normpath(d) if d else ""
+                        d = "" if d == "." else d
+                        if d in go_dirs and d != posixpath.dirname(rel):
+                            add(f"{d}/*.go" if d else "*.go", rel)
+                        break
+    return graph
+
+
+def resolve_js(importer, spec, files):
+    bases = []
+    if spec.startswith("."):
+        bases.append(posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec)))
+    elif spec.startswith(("@/", "~/")):
+        bases.append("src/" + spec[2:])
+        bases.append(spec[2:])
+    else:
+        return None
+    for base in bases:
+        if base.startswith(".."):
+            continue
+        cands = [base]
+        cands += [base + e for e in JS_EXTS]
+        cands += [base + "/index" + e for e in JS_EXTS]
+        stem, ext = posixpath.splitext(base)
+        if ext in (".js", ".jsx", ".mjs", ".cjs"):
+            cands += [stem + ".ts", stem + ".tsx", stem + ".mts", stem + ".cts"]
+        for c in cands:
+            if c in files:
+                return c
+    return None
+
+
+def impact_of(rel, graph, infos, max_depth=3):
+    nodes = [rel]
+    if rel.endswith(".go"):
+        nodes.append(go_node(rel))
+    direct = set()
+    for n in nodes:
+        direct |= graph.get(n, set())
+    direct.discard(rel)
+    seen = set(direct) | {rel}
+    frontier = set(direct)
+    transitive = set()
+    for _ in range(max_depth - 1):
+        nxt = set()
+        for f in frontier:
+            for n in [f] + ([go_node(f)] if f.endswith(".go") else []):
+                for imp in graph.get(n, set()):
+                    if imp not in seen:
+                        seen.add(imp)
+                        nxt.add(imp)
+        transitive |= nxt
+        frontier = nxt
+        if not frontier:
+            break
+    stem = posixpath.splitext(posixpath.basename(rel))[0].lower()
+    tests = {f for f in (direct | transitive) if is_test_path(f)}
+    if stem and stem not in ("__init__", "index", "main", "mod", "lib"):
+        for f in infos:
+            if f != rel and is_test_path(f) and stem in posixpath.basename(f).lower():
+                tests.add(f)
+    return sorted(direct), sorted(transitive), sorted(tests)
+
+
+# --------------------------------------------------------------------------- #
+# Walker
+# --------------------------------------------------------------------------- #
+def _name_key(name):
+    # Case-insensitive, with a deterministic tie-break (same rule as the Rust engine).
+    return (name.lower(), name)
+
+
+def walk(root, depth, gitignore, sigs=None):
+    """Return (entries, stats). entries = [(rel_dir_posix, level, files)].
+
+    Same semantics as os.walk(topdown, followlinks=False): symlinked directories are
+    listed by their parent but never descended. Built on os.scandir so that, when
+    `sigs` is a dict, each file's (size, mtime_ns) is collected from the directory
+    listing itself (free on Windows, one cheap call elsewhere).
+    """
+    root = Path(root)
+    stats = {"dirs": 0, "files": 0, "skipped_dirs": 0, "langs": {}}
+    entries = []
+    stack = [(".", str(root), 0)]
+    while stack:
+        rel_posix, path, level = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                listing = list(it)
+        except OSError:
+            continue  # unreadable directory: skipped, like os.walk(onerror=None)
+        dir_entries, file_entries = {}, {}
+        for e in listing:
+            try:
+                is_dir = e.is_dir()
+            except OSError:
+                is_dir = False
+            (dir_entries if is_dir else file_entries)[e.name] = e
+        kept_dirs = []
+        for d in sorted(dir_entries, key=_name_key):
+            rel_d = f"{rel_posix}/{d}" if level else d
+            if d in DEFAULT_IGNORES or gitignore.ignored(rel_d, True):
+                stats["skipped_dirs"] += 1
+                continue
+            kept_dirs.append(d)
+        if level >= depth:
+            stats["skipped_dirs"] += len(kept_dirs)
+            kept_dirs = []
+        kept_files = []
+        for f in sorted(file_entries, key=_name_key):
+            rel_f = f"{rel_posix}/{f}" if level else f
+            ext = Path(f).suffix.lower()
+            if f in IGNORED_FILES or ext in BINARY_EXT or gitignore.ignored(rel_f, False):
+                continue
+            kept_files.append(f)
+            key = ext or f
+            stats["langs"][key] = stats["langs"].get(key, 0) + 1
+            if sigs is not None:
+                try:
+                    st = file_entries[f].stat()
+                    sigs[rel_f] = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    sigs[rel_f] = None
+        stats["dirs"] += 1
+        stats["files"] += len(kept_files)
+        entries.append((rel_posix, level, kept_files))
+        # Depth-first, pre-order, in sorted order: push children reversed.
+        for d in reversed(kept_dirs):
+            entry = dir_entries[d]
+            try:
+                if entry.is_symlink():
+                    continue
+            except OSError:
+                continue
+            child = f"{rel_posix}/{d}" if level else d
+            stack.append((child, entry.path, level + 1))
+    return entries, stats
+
+
+def _rels(entries):
+    for rel_dir, level, files in entries:
+        for f in files:
+            yield f"{rel_dir}/{f}" if level else f
+
+
+def _needs_read(rel):
+    """True if analyze() would read and parse this file (others are near-free)."""
+    name = posixpath.basename(rel)
+    ext = posixpath.splitext(name)[1].lower()
+    return name in MANIFESTS or ext in (".py", ".md") or ext in REGEX_RULES
+
+
+def _analyze_job(job):
+    root, rel = job
+    return rel, analyze(Path(root) / rel, rel)
+
+
+def _parallel_allowed():
+    """Worker processes are safe only when this file is the running program.
+
+    With the spawn start method (Windows, macOS) every worker re-imports the
+    caller's __main__ module; an importing script without an
+    `if __name__ == "__main__"` guard would then be re-executed once per worker.
+    """
+    if os.environ.get("CARTOGRAPHER_NO_PARALLEL", "") not in ("", "0"):
+        return False
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    try:
+        return bool(main_file) and Path(main_file).resolve() == Path(__file__).resolve()
+    except OSError:
+        return False
+
+
+def _parallel_min_files():
+    try:
+        return max(1, int(os.environ.get("CARTOGRAPHER_PARALLEL_MIN", PARALLEL_MIN_FILES)))
+    except ValueError:
+        return PARALLEL_MIN_FILES
+
+
+def analyze_many(root, rels):
+    """Analyze files, in parallel processes when there are enough to pay off."""
+    heavy = [r for r in rels if _needs_read(r)]
+    results = {r: analyze(root / r, r) for r in rels if not _needs_read(r)}
+    workers = min(os.cpu_count() or 1, MAX_WORKERS)
+    if len(heavy) >= _parallel_min_files() and workers > 1 and _parallel_allowed():
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+
+            chunk = max(8, len(heavy) // (workers * 4))
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                for rel, info in pool.map(_analyze_job, [(str(root), r) for r in heavy], chunksize=chunk):
+                    results[rel] = info
+            return results
+        except Exception:  # sandboxed / no multiprocessing: fall back to one process
+            results = {r: analyze(root / r, r) for r in rels if not _needs_read(r)}
+    for r in heavy:
+        results[r] = analyze(root / r, r)
+    return results
+
+
+def _walk_sigs(root, depth):
+    """File signatures from the same scandir walk the warm path uses (cache keys must match)."""
+    sigs = {}
+    walk(root, depth, GitIgnore(root), sigs)
+    return sigs
+
+
+def scan_python(root, depth, cache=None):
+    """Return (entries, stats, infos, sigs, reused). `cache` maps rel -> cached entry."""
+    gitignore = GitIgnore(root)
+    sigs = {} if cache is not None else None
+    entries, stats = walk(root, depth, gitignore, sigs)
+    rels = list(_rels(entries))
+    sigs = sigs or {}
+    infos = {}
+    todo = []
+    for rel in rels:
+        hit = cache.get(rel) if cache else None
+        if hit is not None and sigs.get(rel) is not None and hit[0] == sigs[rel]:
+            infos[rel] = hit[1]
+        else:
+            todo.append(rel)
+    infos.update(analyze_many(root, todo))
+    infos = {rel: infos[rel] for rel in rels}  # keep walk order
+    return entries, stats, infos, sigs, len(rels) - len(todo)
+
+
+# --------------------------------------------------------------------------- #
+# Incremental scan cache (auto engine only)
+# --------------------------------------------------------------------------- #
+def cache_dir():
+    env = os.environ.get("CARTOGRAPHER_CACHE_DIR", "").strip()
+    if env:
+        return Path(env)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "cartographer" / "cache"
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "cartographer"
+
+
+def cache_enabled():
+    return os.environ.get("CARTOGRAPHER_NO_CACHE", "") in ("", "0")
+
+
+def _cache_file(root):
+    key = hashlib.sha256(os.path.normcase(str(root)).encode("utf-8")).hexdigest()[:24]
+    return cache_dir() / f"{key}.json"
+
+
+def _info_to_json(info):
+    out = {"symbols": info["symbols"], "main": info["main"], "manifest": info.get("manifest", False),
+           "imports": [list(i[:3]) + [list(i[3])] if isinstance(i, tuple) else i for i in info["imports"]]}
+    if info.get("manifest"):
+        out["text"] = info.get("text")
+        out["entries"] = info.get("entries") or []
+    return out
+
+
+def _info_from_json(data):
+    imports = []
+    for i in data["imports"]:
+        imports.append((i[0], i[1], i[2], tuple(i[3])) if isinstance(i, list) else i)
+    info = {"symbols": list(data["symbols"]), "imports": imports, "main": bool(data["main"]),
+            "manifest": bool(data.get("manifest")), "text": data.get("text")}
+    if info["manifest"]:
+        info["entries"] = list(data.get("entries") or [])
+    return info
+
+
+def load_cache(root):
+    """Return {rel: ((size, mtime_ns), info)} or {} when missing, stale or unreadable."""
+    try:
+        data = json.loads(_cache_file(root).read_text(encoding="utf-8"))
+        if (data.get("v") != CACHE_VERSION or data.get("tool") != __version__
+                or data.get("root") != str(root)):
+            return {}
+        return {rel: (tuple(e["sig"]), _info_from_json(e["info"])) for rel, e in data["files"].items()}
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return {}
+
+
+def save_cache(root, infos, sigs, started_ns, previous=None):
+    """Persist analyses. Only files last modified CACHE_MIN_AGE_NS before the scan
+    *started* are stored, so an edit made during the scan (or within the timestamp
+    granularity of the file system) can never be cached with stale content."""
+    cutoff = started_ns - CACHE_MIN_AGE_NS
+    files = {}
+    for rel, (sig, info) in (previous or {}).items():
+        if rel not in infos:  # keep entries outside this scan (e.g. deeper than --depth)
+            files[rel] = {"sig": list(sig), "info": _info_to_json(info)}
+    for rel, info in infos.items():
+        sig = sigs.get(rel)
+        if sig is None or sig[1] >= cutoff:
+            continue
+        files[rel] = {"sig": list(sig), "info": _info_to_json(info)}
+    payload = json.dumps({"v": CACHE_VERSION, "tool": __version__, "root": str(root), "files": files},
+                         ensure_ascii=False, separators=(",", ":"))
+    if len(payload) > MAX_CACHE_BYTES:
+        return
+    path = _cache_file(root)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        caches = sorted(path.parent.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in caches[MAX_CACHE_FILES:]:
+            old.unlink()
+    except OSError:
+        pass  # caching is best-effort; never fail a scan because of it
+
+
+# --------------------------------------------------------------------------- #
+# Optional Rust engine (cartographer-core)
+# --------------------------------------------------------------------------- #
+class CoreError(Exception):
+    """The Rust engine is missing, failed, or returned unusable output."""
+
+
+def find_core():
+    """Locate the cartographer-core binary: $CARTOGRAPHER_CORE, <skill_dir>/bin, PATH."""
+    exe = CORE_NAME + (".exe" if os.name == "nt" else "")
+    env = os.environ.get("CARTOGRAPHER_CORE", "").strip()
+    if env:
+        p = Path(env)
+        if p.is_file():
+            return p
+    local = Path(__file__).resolve().parent.parent / "bin" / exe
+    if local.is_file():
+        return local
+    found = shutil.which(CORE_NAME)
+    return Path(found) if found else None
+
+
+def _safe_rel(rel):
+    if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/"):
+        return False
+    if re.match(r"^[A-Za-z]:", rel):
+        return False
+    return all(part not in ("", ".", "..") for part in rel.split("/"))
+
+
+def _validate_core(data):
+    """Validate the engine JSON strictly; return (version, entries, stats, files)."""
+    def fail(msg):
+        raise CoreError(f"invalid engine output: {msg}")
+
+    if not isinstance(data, dict):
+        fail("not an object")
+    if data.get("schema_version") != SCHEMA_VERSION:
+        fail(f"schema_version {data.get('schema_version')!r} != {SCHEMA_VERSION}")
+    stats = data.get("stats")
+    if not isinstance(stats, dict):
+        fail("stats")
+    for key in ("dirs", "files", "skipped_dirs"):
+        if not isinstance(stats.get(key), int) or isinstance(stats.get(key), bool):
+            fail(f"stats.{key}")
+    langs = stats.get("langs")
+    if not isinstance(langs, dict) or not all(
+        isinstance(k, str) and isinstance(v, int) for k, v in langs.items()
+    ):
+        fail("stats.langs")
+    entries = []
+    raw_entries = data.get("entries")
+    if not isinstance(raw_entries, list):
+        fail("entries")
+    for e in raw_entries:
+        if not (isinstance(e, list) and len(e) == 3 and isinstance(e[0], str)
+                and isinstance(e[1], int) and isinstance(e[2], list)
+                and all(isinstance(f, str) and f and "/" not in f and "\\" not in f for f in e[2])):
+            fail("entry shape")
+        if e[0] != "." and not _safe_rel(e[0]):
+            fail(f"unsafe dir {e[0]!r}")
+        entries.append((e[0], e[1], list(e[2])))
+    files = data.get("files")
+    if not isinstance(files, dict):
+        fail("files")
+    clean = {}
+    for rel, info in files.items():
+        if not _safe_rel(rel) or not isinstance(info, dict):
+            fail(f"file {rel!r}")
+        syms = info.get("symbols")
+        imps = info.get("imports")
+        if not (isinstance(syms, list) and all(isinstance(s, str) for s in syms)):
+            fail(f"{rel}: symbols")
+        if not isinstance(imps, list):
+            fail(f"{rel}: imports")
+        if not isinstance(info.get("main"), bool) or not isinstance(info.get("needs_python"), bool):
+            fail(f"{rel}: flags")
+        imports = []
+        for imp in imps:
+            if isinstance(imp, str):
+                imports.append(imp)
+            elif (isinstance(imp, list) and len(imp) == 4 and imp[0] in ("import", "from")
+                  and isinstance(imp[1], int) and isinstance(imp[2], str)
+                  and isinstance(imp[3], list) and all(isinstance(n, str) for n in imp[3])):
+                imports.append((imp[0], imp[1], imp[2], tuple(imp[3])))
+            else:
+                fail(f"{rel}: import item")
+        clean[rel] = {"symbols": syms, "imports": imports, "main": info["main"],
+                      "needs_python": info["needs_python"]}
+    version = data.get("engine_version") if isinstance(data.get("engine_version"), str) else "?"
+    return version, entries, stats, clean
+
+
+def run_core(core, root, depth):
+    try:
+        res = subprocess.run(
+            [str(core), "scan", "--path", str(root), "--depth", str(depth)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=CORE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise CoreError(f"timed out after {CORE_TIMEOUT}s")
+    except OSError as exc:
+        raise CoreError(f"could not start: {exc}")
+    if res.returncode != 0:
+        msg = res.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        raise CoreError(f"exit code {res.returncode}: {msg[0] if msg else 'no message'}")
+    try:
+        data = json.loads(res.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise CoreError("output is not valid JSON")
+    return _validate_core(data)
+
+
+def scan_rust(root, depth, core):
+    version, entries, stats, files = run_core(core, root, depth)
+    infos = {}
+    for rel_dir, level, names in entries:
+        for f in names:
+            rel = f"{rel_dir}/{f}" if level else f
+            info = files.get(rel)
+            if info is None or info["needs_python"] or f in MANIFESTS:
+                # Manifests, files the engine could not parse, or files it skipped
+                # are analyzed by Python so results never degrade.
+                infos[rel] = analyze(root / rel, rel)
+            else:
+                infos[rel] = {"symbols": info["symbols"], "imports": info["imports"],
+                              "main": info["main"], "manifest": False, "text": None}
+    return version, entries, stats, infos
+
+
+def scan(root, depth, engine="auto"):
+    """Return (root, entries, stats, infos, engine_label).
+
+    auto:   incremental cache + Rust engine for large (re)scans + parallel Python fallback.
+    python: pure Python engine, no cache (reference implementation).
+    rust:   Rust engine only, no cache; error if unavailable.
+    """
+    root = Path(root).resolve()
+    if engine not in ENGINES:
+        raise ValueError(f"unknown engine {engine!r}")
+    if engine == "python":
+        entries, stats, infos, _, _ = scan_python(root, depth)
+        return root, entries, stats, infos, "python"
+    core = find_core()
+    if engine == "rust":
+        if core is None:
+            raise ValueError(
+                "--engine rust: cartographer-core not found. "
+                "Run `python3 <skill_dir>/scripts/install_core.py` or use --engine python."
+            )
+        try:
+            version, entries, stats, infos = scan_rust(root, depth, core)
+        except CoreError as exc:
+            raise ValueError(f"--engine rust: {exc}")
+        return root, entries, stats, infos, f"rust (cartographer-core {version})"
+
+    started_ns = time.time_ns()
+    use_cache = cache_enabled()
+    cache = load_cache(root) if use_cache else {}
+    note = ""
+    if core is not None and len(cache) < RUST_MIN_MISSES:
+        # Cold (or tiny) cache: one fast Rust pass, then remember the result.
+        try:
+            version, entries, stats, infos = scan_rust(root, depth, core)
+            if use_cache:
+                save_cache(root, infos, _walk_sigs(root, depth), started_ns, cache)
+            return root, entries, stats, infos, f"rust (cartographer-core {version})"
+        except CoreError as exc:
+            note = f"; rust engine skipped: {exc}"
+    entries, stats, infos, sigs, reused = scan_python(root, depth, cache if use_cache else None)
+    parsed = len(infos) - reused
+    if core is not None and not note and parsed >= RUST_MIN_MISSES:
+        # Many files changed since the cache was written: a full Rust pass is faster.
+        try:
+            version, entries, stats, infos = scan_rust(root, depth, core)
+            label = f"rust (cartographer-core {version})"
+            sigs = _walk_sigs(root, depth)
+            reused, parsed = 0, len(infos)
+        except CoreError as exc:
+            note = f"; rust engine skipped: {exc}"
+            label = None
+        else:
+            if use_cache:
+                save_cache(root, infos, sigs, started_ns, cache)
+            return root, entries, stats, infos, label
+    if use_cache:
+        if parsed:
+            save_cache(root, infos, sigs, started_ns, cache)
+        label = f"python (cache: {reused} reused, {parsed} parsed{note})"
+    else:
+        label = f"python{' (' + note[2:] + ')' if note else ''}"
+    return root, entries, stats, infos, label
+
+
+# --------------------------------------------------------------------------- #
+# Report sections
+# --------------------------------------------------------------------------- #
+def entry_points(infos):
+    found = []
+    for rel, info in infos.items():
+        name = posixpath.basename(rel)
+        depth = rel.count("/")
+        reasons = []
+        if info.get("main"):
+            reasons.append("main guard" if rel.endswith(".py") else "main function")
+        if name in ENTRY_NAMES and depth <= 2:
+            reasons.append("conventional name")
+        if reasons and not is_test_path(rel):
+            found.append(f"`{rel}` ({', '.join(reasons)})")
+        for hint in info.get("entries") or []:
+            found.append(f"{hint} (from `{rel}`)")
+    return found
+
+
+def project_signals(infos):
+    infra = sorted(r for r in infos if posixpath.basename(r) in INFRA_NAMES or r.startswith(".github/workflows/"))
+    code_exts = {".py"} | set(REGEX_RULES)
+    tests = sorted(r for r in infos if is_test_path(r) and posixpath.splitext(r)[1].lower() in code_exts)
+    test_dirs = {}
+    for t in tests:
+        d = posixpath.dirname(t) or "."
+        test_dirs[d] = test_dirs.get(d, 0) + 1
+    return infra, tests, test_dirs
+
+
+def suggested_checks(root, infos, tests):
+    checks = []
+    has_py_tests = any(t.endswith(".py") for t in tests)
+    has_py = any(r.endswith(".py") for r in infos)
+    for rel, info in sorted(infos.items()):
+        name = posixpath.basename(rel)
+        d = posixpath.dirname(rel)
+        prefix = f"cd {d} && " if d else ""
+        text = info.get("text") or ""
+        if name == "package.json":
+            try:
+                scripts = (json.loads(text).get("scripts") or {}) if text else {}
+            except ValueError:
+                scripts = {}
+            mgr = "npm"
+            base = Path(root) / d if d else Path(root)
+            if (base / "pnpm-lock.yaml").exists():
+                mgr = "pnpm"
+            elif (base / "yarn.lock").exists():
+                mgr = "yarn"
+            elif (base / "bun.lockb").exists() or (base / "bun.lock").exists():
+                mgr = "bun"
+            run = f"{mgr} run" if mgr in ("npm", "bun") else mgr
+            for s in ("typecheck", "type-check", "lint", "test", "build"):
+                if s in scripts:
+                    checks.append(f"{prefix}{mgr + ' test' if s == 'test' and mgr == 'npm' else run + ' ' + s}")
+            tsconfig = posixpath.join(d, "tsconfig.json") if d else "tsconfig.json"
+            if tsconfig in infos and not any(s in scripts for s in ("typecheck", "type-check")):
+                checks.append(f"{prefix}npx tsc --noEmit")
+        elif name == "go.mod":
+            checks += [f"{prefix}go build ./...", f"{prefix}go vet ./...", f"{prefix}go test ./..."]
+        elif name == "Cargo.toml" and not d:
+            checks += [f"{prefix}cargo check", f"{prefix}cargo test"]
+        elif name in ("pyproject.toml", "requirements.txt"):
+            low = text.lower()
+            if "ruff" in low:
+                checks.append(f"{prefix}ruff check .")
+            if "mypy" in low:
+                checks.append(f"{prefix}mypy .")
+            if "pytest" in low:
+                checks.append(f"{prefix}python -m pytest")
+        elif name == "Makefile" and re.search(r"^test\s*:", text or read_text(Path(root) / rel) or "", re.M):
+            checks.append(f"{prefix}make test")
+        elif name in BUILD_CHECKS:
+            checks += [f"{prefix}{c}" for c in BUILD_CHECKS[name]]
+        elif name.endswith((".csproj", ".sln")) and not d:
+            checks += ["dotnet build", "dotnet test"]
+    if has_py_tests and not any("pytest" in c or "unittest" in c for c in checks):
+        checks.append("python -m pytest  (or: python -m unittest discover)")
+    if has_py:
+        checks.append("python3 <skill_dir>/scripts/checkpoint_manager.py --verify")
+    return list(dict.fromkeys(checks))
+
+
+def hotspots(graph, limit=10):
+    ranked = sorted(graph.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    return [(t, len(imps)) for t, imps in ranked[:limit] if len(imps) >= 2]
+
+
+def render_tree(root, entries, only_files=None):
+    needed = None
+    if only_files is not None:
+        needed = {"."}
+        for f in only_files:
+            parts = f.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                needed.add("/".join(parts[:i]))
+    lines = [f"{root.name}/"]
+    for rel_dir, level, files in entries:
+        if needed is not None and rel_dir not in needed:
+            continue
+        if level:
+            lines.append(f"{'  ' * (level - 1)}- {rel_dir.rsplit('/', 1)[-1]}/")
+        for f in files:
+            rel = f"{rel_dir}/{f}" if level else f
+            if only_files is not None and rel not in only_files:
+                continue
+            lines.append(f"{'  ' * level}- {f}")
+    return lines
+
+
+def render_tree_compact(root, entries):
+    """Directories only, each with its file count (used when the full tree is too big)."""
+    lines = [f"{root.name}/ ({len(entries[0][2]) if entries else 0} files)"]
+    for rel_dir, level, files in entries:
+        if level:
+            lines.append(f"{'  ' * (level - 1)}- {rel_dir.rsplit('/', 1)[-1]}/ ({len(files)} files)")
+    return lines
+
+
+def truncate(report, max_chars):
+    if len(report) <= max_chars:
+        return report
+    cut = report[:max_chars]
+    if "\n" in cut:
+        cut = cut[: cut.rfind("\n")]
+    if cut.count("```") % 2 == 1:
+        cut += "\n```"
+    return (
+        cut
+        + f"\n\n> ⚠ Output truncated at {max_chars} chars. "
+        "Re-run with `--query`, `--path <subdir>`, lower `--depth`, or raise `--max-chars`."
+    )
+
+
+def short_doc(sym, limit=SURVEY_DOC_CHARS):
+    """Trim the ' — docstring' tail of a symbol line (survey maps only)."""
+    head, sep, doc = sym.partition(" — ")
+    if sep and len(doc) > limit:
+        return f"{head}{sep}{doc[:limit - 1]}…"
+    return sym
+
+
+_DEF_NAME = re.compile(r"^(?:async def|def|class|function|export \w+|struct|fn|func) +([A-Za-z_$][\w$]*)")
+
+
+def test_summary(rel, info):
+    """One line for a test file: number of tests plus its top-level names."""
+    names = [m.group(1) for m in (_DEF_NAME.match(x) for x in info["symbols"]) if m]
+    shown = ", ".join(names[:4]) + (f" (+{len(names) - 4})" if len(names) > 4 else "")
+    tests = sum(1 for x in info["symbols"] if (symbol_name(x) or "").lower().startswith("test")
+                and not x.startswith("class "))
+    return f"- `{rel}` — {tests} tests" + (f": {shown}" if shown else "")
+
+
+def skeleton_blocks(infos, files, survey=False, cap=MAX_SYMBOLS_PER_FILE):
+    """Return (manifest_blocks, code_blocks, test_lines).
+
+    survey=True (full map): test files collapse to one line each and docstrings are
+    trimmed, because both are rarely needed for a first look (`--query` shows them).
+    """
+    blocks = []
+    manifests = []
+    test_lines = []
+    for rel in files:
+        info = infos.get(rel)
+        if not info or not info["symbols"]:
+            continue
+        if survey and is_test_path(rel) and not info.get("manifest"):
+            test_lines.append(test_summary(rel, info))
+            continue
+        syms = cap_symbols(info["symbols"], cap)
+        if survey:
+            syms = [short_doc(x) for x in syms]
+        block = "\n".join([f"### `{rel}`"] + [f"- {x}" for x in syms])
+        (manifests if info.get("manifest") else blocks).append(block)
+    return manifests, blocks, test_lines
+
+
+def build_report(root, depth, max_chars, engine="auto"):
+    root, entries, stats, infos, engine_label = scan(root, depth, engine)
+    graph = build_graph(infos)
+    files = list(infos)
+
+    top_langs = sorted(stats["langs"].items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+    lang_line = ", ".join(f"{k} ×{v}" for k, v in top_langs) or "none"
+    infra, tests, test_dirs = project_signals(infos)
+    entries_found = entry_points(infos)
+    checks = suggested_checks(root, infos, tests)
+    hot = hotspots(graph)
+    head = [
+        f"# Workspace Map: `{root.name}`",
+        "",
+        f"**Root:** `{root}`  ",
+        f"**Engine:** {engine_label}  ",
+        f"**Stats:** {stats['files']} files, {stats['dirs']} dirs scanned, "
+        f"{stats['skipped_dirs']} dirs skipped (ignored or beyond depth {depth})  ",
+        f"**File types:** {lang_line}",
+    ]
+    middle = [""]
+    if entries_found:
+        middle += ["## Entry Points", ""] + [f"- {e}" for e in entries_found[:MAX_LIST]] + [""]
+    signal_lines = []
+    if tests:
+        dirs = ", ".join(f"`{d}` ×{n}" for d, n in sorted(test_dirs.items(), key=lambda kv: -kv[1])[:8])
+        signal_lines.append(f"- Tests: {len(tests)} file(s) in {dirs}")
+    if infra:
+        signal_lines.append(f"- Config/infra: {short_list(infra, 15)}")
+    if checks:
+        signal_lines.append("- Suggested checks: " + "; ".join(f"`{c}`" for c in checks))
+    if signal_lines:
+        middle += ["## Project Signals", ""] + signal_lines + [""]
+
+    def render(cap, compact_tree):
+        manifest_blocks, code_blocks, test_lines = skeleton_blocks(infos, files, survey=True, cap=cap)
+        parts = list(head)
+        if cap < MAX_SYMBOLS_PER_FILE or compact_tree:
+            parts.append(f"**Budget:** symbols capped at {cap}/file"
+                         f"{', tree compacted' if compact_tree else ''} to fit {max_chars:,} chars; "
+                         "use `--query` or `--path <subdir>` for full detail  ")
+        parts += middle
+        if manifest_blocks:
+            parts += ["## Dependencies", ""] + manifest_blocks + [""]
+        if hot:
+            parts += ["## Hotspots (most imported — edit with care)", ""]
+            parts += [f"- `{t}` ← {n} importers" for t, n in hot] + [""]
+        tree = render_tree_compact(root, entries) if compact_tree else render_tree(root, entries)
+        parts += ["## Tree", "", "```text"] + tree + ["```", ""]
+        if code_blocks:
+            parts += ["## Skeleton", ""] + code_blocks + [""]
+        if test_lines:
+            parts += ["## Test Files (collapsed; `--query` shows their symbols)", ""] + test_lines + [""]
+        return "\n".join(parts)
+
+    # Degrade detail gracefully instead of cutting files off the end of the map.
+    report = ""
+    for cap, compact in BUDGET_STEPS:
+        report = render(cap, compact)
+        if len(report) <= max_chars:
+            return report
+    return truncate(report, max_chars)
+
+
+def build_changed_report(root, ref, max_chars, engine="auto"):
+    changed = git_changed_files(root, ref)
+    if changed is None:
+        raise ValueError("not a git repository (or git is not installed); --changed needs git")
+    root, entries, stats, infos, engine_label = scan(root, UNLIMITED_DEPTH, engine)
+    graph = build_graph(infos)
+    present = [f for f in changed if f in infos]
+    deleted = [f for f in changed if not (root / f).exists()]
+    other = [f for f in changed if f not in infos and f not in deleted]
+
+    parts = [
+        f"# Changed Files Map: `{root.name}` (vs `{ref}`)",
+        "",
+        f"**Root:** `{root}`  ",
+        f"**Engine:** {engine_label}  ",
+        f"**Changed:** {len(present)} mapped, {len(deleted)} deleted, {len(other)} ignored/binary",
+        "",
+    ]
+    if not changed:
+        parts += ["_No changes detected._", ""]
+        return truncate("\n".join(parts), max_chars)
+    if deleted:
+        parts += [f"**Deleted:** {short_list(deleted)}", ""]
+    if other:
+        parts += [f"**Not mapped (ignored/binary):** {short_list(other)}", ""]
+    if present:
+        parts += ["## Tree", "", "```text"] + render_tree(root, entries, set(present)) + ["```", ""]
+        impact_lines = []
+        for f in present + deleted:
+            direct, transitive, tests = impact_of(f, graph, infos)
+            direct = [d for d in direct if d not in changed]
+            if direct or tests:
+                line = f"- `{f}` → importers: {short_list(direct, 10) if direct else 'none'}"
+                if transitive:
+                    line += f"; +{len(transitive)} transitive"
+                if tests:
+                    line += f"; tests: {short_list(tests, 10)}"
+                impact_lines.append(line)
+        if impact_lines:
+            parts += ["## Impact (unchanged files that depend on these changes)", ""] + impact_lines + [""]
+        manifest_blocks, code_blocks, _ = skeleton_blocks(infos, present)
+        if manifest_blocks:
+            parts += ["## Dependencies (changed manifests)", ""] + manifest_blocks + [""]
+        if code_blocks:
+            parts += ["## Skeleton", ""] + code_blocks + [""]
+    return truncate("\n".join(parts), max_chars)
+
+
+def build_impact_report(root, targets, max_chars, engine="auto"):
+    root, _entries, _stats, infos, engine_label = scan(root, UNLIMITED_DEPTH, engine)
+    graph = build_graph(infos)
+    parts = [f"# Impact Report: `{root.name}`", "", f"**Engine:** {engine_label}", ""]
+    for raw in targets:
+        rel = to_rel(root, raw)
+        parts.append(f"## `{rel or raw}`")
+        parts.append("")
+        if rel is None:
+            parts += ["- ⚠ path is outside the mapped root", ""]
+            continue
+        if rel not in infos:
+            parts += ["- ⚠ not found in scan (missing, ignored, or binary)", ""]
+            continue
+        direct, transitive, tests = impact_of(rel, graph, infos)
+        if direct:
+            parts.append(f"- Direct importers ({len(direct)}): {short_list(direct)}")
+        else:
+            parts.append("- Direct importers: none found (entry point, dynamic import, or unused)")
+        if transitive:
+            parts.append(f"- Transitive importers ({len(transitive)}): {short_list(transitive, 10)}")
+        parts.append(f"- Related tests: {short_list(tests) if tests else 'none found'}")
+        risk = "HIGH" if len(direct) + len(transitive) >= 10 else "MEDIUM" if direct else "LOW"
+        parts += [f"- Risk: **{risk}** — review every importer above before changing public signatures", ""]
+    parts.append("> Graph covers Python, JS/TS (relative and `@/` imports) and Go (module imports). "
+                 "Dynamic imports and other languages are not tracked.")
+    return truncate("\n".join(parts), max_chars)
+
+
+# --------------------------------------------------------------------------- #
+# Relevance ranking (--query)
+# --------------------------------------------------------------------------- #
+STOPWORDS = {
+    # English
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "be", "it",
+    "this", "that", "from", "by", "at", "as", "fix", "add", "make", "update", "change", "bug",
+    "issue", "feature", "code", "file", "files", "function", "please", "how", "does", "work",
+    "where", "what", "why", "implement", "create", "new", "use", "using", "when",
+    # Indonesian
+    "dan", "yang", "di", "ke", "dari", "untuk", "dengan", "pada", "ini", "itu", "atau", "agar",
+    "supaya", "perbaiki", "tambah", "tambahkan", "buat", "buatkan", "ubah", "ganti", "fitur",
+    "kode", "berkas", "fungsi", "tolong", "bagaimana", "dimana", "apa", "kenapa", "bisa",
+}
+_WORD_RE = re.compile(r"[A-Za-z0-9]+")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+
+
+def tokenize(text):
+    """Lower-case terms; splits snake_case, kebab-case, paths and camelCase."""
+    terms = []
+    for word in _WORD_RE.findall(text):
+        low = word.lower()
+        # Fast path: a plain lower-case word splits into itself.
+        parts = [low] if word.isalpha() and word.islower() else [p.lower() for p in _CAMEL_RE.findall(word)]
+        for t in [low] + parts:
+            if len(t) >= 2 and t not in STOPWORDS:
+                terms.append(t)
+    return terms
+
+
+class _Field:
+    """Token bag with precomputed counts and stems (built once per file per query)."""
+
+    __slots__ = ("counts", "stems")
+
+    def __init__(self, tokens):
+        counts = {}
+        for t in tokens:
+            counts[t] = counts.get(t, 0) + 1
+        self.counts = counts
+        self.stems = {_stem(t) for t in counts}
+
+
+def _file_fields(rel, info):
+    """Token fields: path, top-level definition names, member names, other symbol text."""
+    defs, members, text = [], [], []
+    for sym in info.get("symbols") or []:
+        nm = symbol_name(sym)
+        if nm:
+            (members if sym.startswith("  .") else defs).extend(tokenize(nm))
+        text.extend(tokenize(sym))
+    for imp in info.get("imports") or []:
+        text.extend(tokenize(imp if isinstance(imp, str) else imp[2] + " " + " ".join(imp[3])))
+    return _Field(tokenize(rel)), _Field(defs), _Field(members), _Field(text)
+
+
+def _field_score(term, field):
+    if not isinstance(field, _Field):
+        field = _Field(field)
+    exact = field.counts.get(term, 0)
+    if exact:
+        return 1.0 + math.log(exact)
+    if len(term) >= 3 and (_stem(term) in field.stems or any(t.startswith(term) for t in field.counts)):
+        return 0.5  # prefix ("pars" → "parser") or plural/verb form ("rules" ↔ "rule")
+    return 0.0
+
+
+def _stem(word):
+    for suffix in ("ing", "es", "ed", "s"):
+        if len(word) > len(suffix) + 2 and word.endswith(suffix):
+            return word[: -len(suffix)]
+    return word
+
+
+def relevant_symbols(symbols, terms, limit=15):
+    """Symbols matching the query (with their enclosing class), else the first few."""
+    picked = []
+    current_class = None
+    for sym in symbols:
+        if sym.startswith("class "):
+            current_class = sym
+        elif not sym.startswith("  ."):
+            current_class = None
+        field = _Field(tokenize(sym))
+        if any(_field_score(t, field) for t in terms):
+            if sym.startswith("  .") and current_class and current_class not in picked:
+                picked.append(current_class)
+            if sym not in picked:
+                picked.append(sym)
+    if not picked:
+        picked = symbols[:10]
+    if len(picked) > limit:
+        picked = picked[:limit] + [f"… +{len(picked) - limit} more matching"]
+    return picked
+
+
+def rank_files(infos, query, top):
+    """Return [(rel, score, matched_terms)] for the most relevant files (TF-IDF style)."""
+    terms = list(dict.fromkeys(tokenize(query)))
+    if not terms:
+        return [], terms
+    # Sound pre-filter: every kind of match (exact, prefix, stem) needs the term's stem
+    # as a substring of the file's lower-cased text, so other files can never score.
+    # Skipping them before tokenising is what keeps --query fast on big trees.
+    needles = {_stem(t) for t in terms}
+    fields = {}
+    for rel, info in infos.items():
+        blob = " ".join([rel] + list(info.get("symbols") or []) + [
+            i if isinstance(i, str) else i[2] + " " + " ".join(i[3]) for i in info.get("imports") or []
+        ]).lower()
+        if any(nd in blob for nd in needles):
+            fields[rel] = _file_fields(rel, info)
+    n = len(infos) or 1
+    df = {t: 0 for t in terms}
+    for group in fields.values():
+        for t in terms:
+            if any(t in f.counts for f in group):
+                df[t] += 1
+    results = []
+    for rel, (path_f, def_f, mem_f, text_f) in fields.items():
+        score = 0.0
+        matched = []
+        for t in terms:
+            s = (3.0 * _field_score(t, path_f) + 4.0 * _field_score(t, def_f)
+                 + 2.0 * _field_score(t, mem_f) + 1.0 * _field_score(t, text_f))
+            if s:
+                idf = math.log((n + 1) / (df[t] + 1)) + 1.0
+                score += s * idf
+                matched.append(t)
+        if score > 0:
+            score *= 1.0 + len(matched) / len(terms)
+            if is_test_path(rel):
+                score *= 0.5  # prefer implementation files; tests still show up
+            results.append((rel, round(score, 1), matched))
+    results.sort(key=lambda r: (-r[1], r[0]))
+    return results[:top], terms
+
+
+def build_query_report(root, depth, max_chars, query, top, engine="auto"):
+    root, entries, stats, infos, engine_label = scan(root, depth, engine)
+    ranked, terms = rank_files(infos, query, top)
+    if not ranked:
+        note = (f"> No file matched query `{query}` (terms: {', '.join(terms) or 'none'}). "
+                "Showing the standard map instead.\n\n")
+        return note + build_report(root, depth, max_chars - len(note), engine)
+    graph = build_graph(infos)
+    forward = {}
+    for target, importers in graph.items():
+        for imp in importers:
+            forward.setdefault(imp, set()).add(target)
+    infra, tests, _ = project_signals(infos)
+    checks = suggested_checks(root, infos, tests)
+    parts = [
+        f"# Workspace Map: `{root.name}` — query: `{query}`",
+        "",
+        f"**Root:** `{root}`  ",
+        f"**Engine:** {engine_label}  ",
+        f"**Stats:** {stats['files']} files scanned; showing top {len(ranked)} relevant "
+        f"(terms: {', '.join(terms)})",
+        "",
+        "## Relevant Files (most relevant first)",
+        "",
+    ]
+    for i, (rel, score, matched) in enumerate(ranked, 1):
+        info = infos[rel]
+        parts.append(f"### {i}. `{rel}` (score {score}; matched: {', '.join(matched)})")
+        users = sorted(graph.get(rel, set()) | (graph.get(go_node(rel), set()) if rel.endswith(".go") else set()))
+        uses = sorted(forward.get(rel, set()))
+        if uses:
+            parts.append(f"- imports: {short_list(uses, 6)}")
+        if users:
+            parts.append(f"- imported by: {short_list(users, 6)}")
+        shown = relevant_symbols(info["symbols"], terms)
+        parts += [f"- {s}" for s in shown] or ["- (no symbols)"]
+        hidden = len(info["symbols"]) - sum(1 for s in shown if not s.startswith("… "))
+        if hidden > 0 and not (shown and shown[-1].startswith("… ")):
+            parts.append(f"- … {hidden} other symbol(s) not shown")
+        parts.append("")
+    entries_found = entry_points(infos)
+    if entries_found:
+        parts += ["## Entry Points", ""] + [f"- {e}" for e in entries_found[:10]] + [""]
+    if checks:
+        parts += ["## Suggested Checks", "", "- " + "; ".join(f"`{c}`" for c in checks), ""]
+    dirs = [(d, len(fs)) for d, lvl, fs in entries if 0 < lvl <= 2 and fs]
+    if dirs:
+        parts += ["## Layout (dirs ≤ depth 2 with file counts)", ""]
+        parts += [f"- `{d}/` ({n})" for d, n in dirs[:40]]
+        if len(dirs) > 40:
+            parts.append(f"- … +{len(dirs) - 40} more dirs")
+        parts.append("")
+    parts.append("> Read code with `surgical_read.py --file <path> --start <L> --end <L>` "
+                 "using the [L…] ranges above.")
+    return truncate("\n".join(parts), max_chars)
+
+
+_DECL_NAME = re.compile(
+    r"(?:^|\s)(?:async def|def|class|function|interface|type|enum|struct|trait|impl|fn|fun|module|"
+    r"namespace|record(?: struct| class)?|protocol|extension|actor|object|@interface|export const|"
+    r"export default|func(?: \([^)]*\))?)\s+([A-Za-z_$][\w$.?!=]*)"
+)
+_BARE_NAME = re.compile(r"^([A-Za-z_$][\w$]*)\(")
+_RANGE = re.compile(r" \[L(\d+)(?:-(\d+))?\]")
+
+
+def symbol_name(sym):
+    """Declared name of a formatted symbol line ('  .def save(...) [L3-9]' -> 'save')."""
+    body = sym[3:] if sym.startswith("  .") else sym
+    body = _RANGE.split(body, 1)[0]
+    m = _DECL_NAME.search(body)
+    if m:
+        return m.group(1)
+    m = _BARE_NAME.match(body)
+    return m.group(1) if m else None
+
+
+def qualified_symbols(symbols):
+    """[(qualified name, start, end, symbol line)]; members are qualified by their type."""
+    out = []
+    owner = None
+    for sym in symbols:
+        r = _RANGE.search(sym)
+        name = symbol_name(sym)
+        if not r or not name:
+            continue
+        start = int(r.group(1))
+        end = int(r.group(2) or start)
+        if sym.startswith("  ."):
+            qual = f"{owner}.{name}" if owner else name
+        else:
+            owner = name
+            qual = name
+        out.append((qual, start, end, sym))
+    return out
+
+
+def build_find_report(root, depth, name, max_chars, engine="auto"):
+    root, _entries, _stats, infos, engine_label = scan(root, depth, engine)
+    want = name.strip()
+    exact, loose = [], []
+    for rel, info in infos.items():
+        for qual, _a, _b, sym in qualified_symbols(info["symbols"]):
+            last = qual.rsplit(".", 1)[-1]
+            shown = sym.strip()
+            if sym.startswith("  .") and "." in qual:
+                owner = qual.rsplit(".", 1)[0]
+                kw = re.match(r"(?:async )?(?:def|fun|func|function) ", sym[3:])
+                shown = (f"{kw.group(0)}{owner}.{sym[3 + kw.end():]}" if kw else f"{owner}.{sym[3:]}")
+            if want in (qual, last):
+                exact.append((rel, shown))
+            elif want.lower() in (qual.lower(), last.lower()):
+                loose.append((rel, shown))
+    hits = exact or loose
+    parts = [f"# Find `{want}` in `{root.name}`", "", f"**Engine:** {engine_label}", ""]
+    if hits:
+        kind = "" if exact else " (case-insensitive)"
+        parts.append(f"{len(hits)} definition(s){kind}:")
+        parts.append("")
+        parts += [f"- `{rel}` — {sym.strip()}" for rel, sym in hits[:MAX_LIST]]
+        if len(hits) > MAX_LIST:
+            parts.append(f"- … +{len(hits) - MAX_LIST} more")
+        parts += ["", "> Read one with `surgical_read.py --file <path> --start <L> --end <L>`."]
+    else:
+        low = want.lower()
+        near = sorted({qual for info in infos.values() for qual, *_ in qualified_symbols(info["symbols"])
+                       if low in qual.lower()})
+        parts.append(f"No definition named `{want}`.")
+        if near:
+            parts.append(f"Similar: {short_list(near, 12)}")
+        parts.append("Try `--query` with related words.")
+    return truncate("\n".join(parts), max_chars)
+
+
+def build_json(root, depth, engine="auto"):
+    """Full analysis as a JSON-serializable dict (for tools and other agents)."""
+    root, entries, stats, infos, engine_label = scan(root, depth, engine)
+    graph = build_graph(infos)
+    _infra, tests, _dirs = project_signals(infos)
+    files = {}
+    for rel, info in infos.items():
+        files[rel] = {
+            "symbols": info["symbols"],
+            "imports": [list(i[:3]) + [list(i[3])] if isinstance(i, tuple) else i for i in info["imports"]],
+            "main": info["main"],
+            "test": is_test_path(rel),
+        }
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "cartographer_version": __version__,
+        "engine": engine_label,
+        "root": str(root),
+        "stats": stats,
+        "entry_points": entry_points(infos),
+        "suggested_checks": suggested_checks(root, infos, tests),
+        "hotspots": [{"target": t, "importers": n} for t, n in hotspots(graph)],
+        "graph": {t: sorted(imps) for t, imps in sorted(graph.items())},
+        "tree": [[d, lvl, fs] for d, lvl, fs in entries],
+        "files": files,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Cartographer: map a workspace into a compact Markdown report."
+    )
+    parser.add_argument("--path", default=".", help="Root directory to map (default: .)")
+    parser.add_argument("--depth", type=int, default=None,
+                        help="Max directory depth (default: 4 for the full map, unlimited with --query)")
+    parser.add_argument(
+        "--max-chars", "--max-tokens", dest="max_chars", type=int, default=12000,
+        help="Output budget in characters (default: 12000; --max-tokens is an alias)",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--find", metavar="NAME",
+        help="Where is NAME defined? (function/class/method, or Class.method)",
+    )
+    mode.add_argument(
+        "--query", metavar="TEXT",
+        help="Task keywords: show only the most relevant files (with line ranges) first",
+    )
+    mode.add_argument(
+        "--changed", nargs="?", const="HEAD", metavar="REF",
+        help="Map only files changed vs REF (default HEAD: uncommitted + untracked)",
+    )
+    mode.add_argument(
+        "--impact", metavar="FILES",
+        help="Comma-separated files: show who imports them and related tests",
+    )
+    parser.add_argument(
+        "--engine", choices=ENGINES, default=os.environ.get("CARTOGRAPHER_ENGINE", "auto")
+        if os.environ.get("CARTOGRAPHER_ENGINE", "auto") in ENGINES else "auto",
+        help="auto (default: Rust core if installed, else Python), python, or rust",
+    )
+    parser.add_argument("--top", type=int, default=10, help="With --query: number of files to show (default 10)")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON instead of Markdown")
+    parser.add_argument("--version", action="version", version=f"cartographer {__version__}")
+    args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (ValueError, OSError):
+            pass
+
+    root = Path(args.path)
+    if not root.is_dir():
+        print(f"error: '{args.path}' is not a directory", file=sys.stderr)
+        return 2
+    if args.depth is not None and args.depth < 0:
+        print("error: --depth must be >= 0", file=sys.stderr)
+        return 2
+    depth = args.depth if args.depth is not None else 4
+    # Ranking needs every candidate file; output size is bounded by --top and --max-chars.
+    query_depth = args.depth if args.depth is not None else UNLIMITED_DEPTH
+    max_chars = max(500, args.max_chars)
+    try:
+        if args.json:
+            if any(v is not None for v in (args.changed, args.impact, args.query, args.find)):
+                print("error: --json works with the default map only", file=sys.stderr)
+                return 2
+            report = json.dumps(build_json(root, depth, args.engine), ensure_ascii=False, indent=1)
+        elif args.find is not None:
+            if not args.find.strip():
+                print("error: --find needs a name", file=sys.stderr)
+                return 2
+            report = build_find_report(root, query_depth, args.find, max_chars, args.engine)
+        elif args.query is not None:
+            if not args.query.strip():
+                print("error: --query needs at least one keyword", file=sys.stderr)
+                return 2
+            report = build_query_report(root, query_depth, max_chars, args.query,
+                                        max(1, args.top), args.engine)
+        elif args.changed is not None:
+            report = build_changed_report(root, args.changed, max_chars, args.engine)
+        elif args.impact is not None:
+            targets = [t.strip() for t in args.impact.split(",") if t.strip()]
+            if not targets:
+                print("error: --impact needs at least one file", file=sys.stderr)
+                return 2
+            report = build_impact_report(root, targets, max_chars, args.engine)
+        else:
+            report = build_report(root, depth, max_chars, args.engine)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        sys.stdout.write(report + "\n")
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "ascii"
+        sys.stdout.write((report + "\n").encode(enc, errors="replace").decode(enc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

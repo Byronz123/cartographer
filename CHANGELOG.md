@@ -1,0 +1,88 @@
+# Changelog
+
+## 1.5.0 — Language coverage release
+
+- **New languages:** Java, Kotlin, C#, Swift, PHP and Ruby skeletons in both engines.
+  - Types, methods/functions with parameters, and constructors.
+  - Calls, control flow and abstract/native one-liners are filtered out.
+- **Block-end ranges for every regex language.** JS/TS, Go and Rust symbols used to get only `[Lstart]`; now every language gets `[Lstart-end]`.
+  - Brace matching skips strings, char literals (and Rust lifetimes), `//`/`/* */`/PHP `#` comments, and multi-line `` ` `` / `"""` strings.
+  - Ruby blocks end at the matching `end`.
+  - A block can never run into the next declaration at the same or a shallower indentation, which guards against unbalanced code.
+- **`--find NAME`** (also `Class.method`) lists every definition, with file and range. Falls back to case-insensitive matching, then suggests similar names.
+- **`surgical_read.py --symbol`** now uses the map's own extractor for all languages, so its range always equals the map's.
+- **Entry points** for Java/C# `main`, Kotlin `fun main` and Swift `@main`.
+- **Test-file detection:** `*Test.java/kt/cs/swift/php` and `*_spec.rb` / `*_test.rb`.
+- **Suggested checks** for Maven, Gradle, dotnet, Composer, Bundler and SwiftPM.
+- **Fixed:** Rust `impl Parser<'a>` names were cut at the lifetime.
+- **Verified:**
+  - 19,178 symbols from 704 JDK 21 source files: every range starts on its declaration line.
+  - Python and Rust engines are byte-identical on the JDK tree (10,227 lines) and a large Python tree (30,945 lines).
+
+## 1.4.0 — Performance and token-efficiency release
+
+Faster:
+
+- **Incremental scan cache.** Repeat calls (`--query`, `--impact`, `--changed`, map) re-parse only changed files: about 0.8 s instead of 12 s on ~2,500 files.
+  - The cache is keyed by size and modification time and stored in the user cache folder, never in the project.
+  - Files modified within 2 s before a scan *started* are never cached, so edits made during a scan cannot be cached stale.
+  - Corrupt, foreign or outdated caches are ignored, and shallow scans keep deeper entries.
+- **Parallel parsing** for cold Python scans: 12.9 s → 3.2 s. Worker processes are used only when `map_workspace.py` itself is the running program, so importing scripts are never re-executed by spawned workers.
+- **`os.scandir` walk** collects file signatures from the directory listing. Output is identical to the old `os.walk` (verified by a test).
+- **`--query` ranking is 6× faster** thanks to precomputed token bags and a lossless substring pre-filter. Results are identical (verified to top 50).
+
+Fewer tokens:
+
+- **Budget degradation.** When the full map exceeds `--max-chars`, per-file symbols shrink (25 → 12 → 6 → 4 → 3), then the tree compacts. Truncation is the last resort.
+  - Same 12k budget: `email` 10 → 28 files covered, `asyncio` 16 → 33, a whole stdlib tree 0 → 40.
+- **Test files collapse to one line each** in the full survey map, e.g. `tests/test_api.py — 12 tests: TestApi`. `--query` still shows their symbols.
+- Docstrings are trimmed to 60 chars in the survey map; `--query` keeps 80.
+- **`SKILL.md` shrank from 12.5k to 5.1k chars** (~1.9k fewer tokens per activation). Rarely needed details moved to `references/REFERENCE.md` (progressive disclosure).
+
+## 1.3.1 — Bug-fix and hardening release
+
+Fixed:
+
+- **UTF-8 BOM files** (common on Windows) were reported as syntax errors by the map and by `--verify`. The BOM is now dropped exactly as CPython does, in both engines and in `surgical_read.py`.
+- **`SyntaxWarning` noise** (e.g. invalid escape sequences in scanned files) leaked to stderr. It is now suppressed in the map, `--verify` and `--symbol` lookups.
+- **Pathologically nested sources** crashed the whole map with `MemoryError`. Now:
+  - Python reports the file as `⚠ too deeply nested to parse`.
+  - Rust hands such files to CPython instead of overflowing its stack, and runs with 64 MB worker stacks.
+- **`--query` ignored files deeper than 4 directories.** Query mode now searches the whole tree unless `--depth` is given.
+- **Newlines in `--note`, `--done` and other entries could inject fake `##` sections** into `.cartographer_state.md`. Entries are now collapsed to one telegraphic line.
+- **`--verify` rejected valid Python with a PEP 263 coding cookie.** Sources are now compiled from bytes.
+- **`surgical_read.py --max-lines` could print an impossible continue command** (`--start 3 --end 2`).
+- **`surgical_read.py --symbol` said "not found" for files with a syntax error.** It now falls back to an indentation-based lookup and marks the result as approximate.
+- **Duplicate definitions** (property getter + setter) now get a clear message listing every range.
+- **The install tests created `<repo>/bin`.** They now use a temporary directory.
+
+Hardened:
+
+- The state file is written atomically (temp file + `os.replace`) and is read BOM-tolerant.
+- Objectives and templates may contain `{braces}`.
+- `--depth` must be ≥ 0.
+- 14 new regression tests, and the parity fixture now covers BOM, deep-nesting, long-line and warning-emitting files.
+- Stress-tested on 2,775 real Python files (37,715 symbols): every reported line range starts at its `def`/`class`/decorator line and matches `surgical_read.py --symbol`.
+
+## 1.3.0
+
+- 4 Laws, plus `--query` relevance ranking.
+- Full signatures with `[L…]` line ranges.
+- New `surgical_read.py`.
+- Telegraphic state with archive.
+- Root-cause verify output.
+- Token benchmark.
+
+## 1.2.0
+
+- Optional Rust engine with byte-identical output and automatic fallback.
+- `--json` output.
+- SHA-256-verified installer.
+- Release pipeline.
+
+## 1.1.0
+
+- `--impact` and `--changed`.
+- Entry points, suggested checks and import hotspots.
+- Git-aware `--verify`.
+- Test suite and CI.

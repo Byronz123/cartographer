@@ -1,0 +1,298 @@
+# 🗺️ Cartographer
+
+**Cut AI Agent token usage by 70%+ without sacrificing accuracy.**
+
+[![CI](https://github.com/Byronz123/cartographer/actions/workflows/ci.yml/badge.svg)](https://github.com/Byronz123/cartographer/actions/workflows/ci.yml)
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
+![Dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+Cartographer is a zero-dependency **Agent Skill** for Claude Code, Cursor, Windsurf, OpenClaw and any CLI agent. Instead of dumping whole files into the context window, your agent:
+
+1. **Skeleton Survey First.** `map_workspace.py --query "invoice vat"` ranks the 10 most relevant files and shows only the matching classes and functions, with full signatures and exact `[L18-23]` line ranges.
+2. **Surgical Reading Only.** `surgical_read.py --file app/billing.py --start 18 --end 23` loads those 6 lines, not the whole file.
+3. **Telegraphic Breadcrumbs.** A compact `.cartographer_state.md` keeps progress and decisions safe across context compaction, in a few dozen tokens.
+4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file, then points at the root-cause line.
+
+A clean context window is also a more accurate one: the agent sees the code it needs and no unrelated code to misread.
+
+Pure Python standard library: no `pip install`. CI-tested on Windows, macOS and Linux (Python 3.9, 3.11 and 3.13). An **optional Rust engine** speeds up very large repositories with byte-identical output.
+
+---
+
+## ⚡ One-Prompt Install
+
+Copy this into your AI agent:
+
+```text
+Install the cartographer skill from https://github.com/Byronz123/cartographer.
+Clone it into my agent skills folder (Claude Code: ~/.claude/skills/cartographer,
+Cursor/Windsurf/others: <project>/.agents/skills/cartographer or your agent's skills
+directory). Then read SKILL.md and follow the 4 Laws of Cartographer from now on.
+```
+
+Prefer doing it yourself?
+
+```bash
+# Claude Code (global)
+git clone https://github.com/Byronz123/cartographer ~/.claude/skills/cartographer
+
+# Any agent (per project)
+git clone https://github.com/Byronz123/cartographer .agents/skills/cartographer
+```
+
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/Byronz123/cartographer "$HOME\.claude\skills\cartographer"
+```
+
+For Cursor or Windsurf without native skill support, add one line to `.cursorrules` / `.windsurfrules`:
+
+```text
+Follow the instructions in .agents/skills/cartographer/SKILL.md for every task.
+```
+
+---
+
+## 📊 Token Usage & Accuracy: Before vs After
+
+Measured with [`benchmarks/token_benchmark.py`](benchmarks/token_benchmark.py) on real code (the Python 3.12 standard library and this repository). The task is the same on both sides:
+
+- **Before:** the agent opens only the file(s) containing the target, in full. This assumes no wasted exploration, which flatters the baseline.
+- **After:** one `--query` map plus one `surgical_read.py --symbol` per target.
+
+Tokens ≈ characters ÷ 4 on both sides.
+
+| Scenario | Before: whole files | After: Cartographer | Saved | Target in top 10 |
+|---|---|---|---|---|
+| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,359 | 1,574 | **92%** | ✅ |
+| Fix argparse usage formatting (`argparse.py`) | 25,288 | 4,260 | **83%** | ✅ |
+| Edit email header folding (2 files in `email/`) | 33,790 | 6,524 | **81%** | ✅ |
+| Fix JSON object decoding (small `json/decoder.py`) | 3,131 | 1,720 | **45%** | ✅ |
+| First look at the `email` package (all source vs map) | 96,496 | 2,432 | **97%** | n/a |
+| First look at this repository (all source vs map) | 66,632 | 2,795 | **96%** | n/a |
+
+**Take-aways.**
+
+- Savings grow with file size: about 80–92% when editing inside medium and large files, and 95%+ for first-look exploration.
+- Small files save less; SKILL.md allows reading files of 120 lines or fewer normally.
+- Accuracy: in every scenario the file that had to change was ranked in the top 10. In a stress test on 2,775 real Python files (37,715 symbols), every reported `[L…]` range started on its `def`/`class`/decorator line.
+- The exploration rows compare against reading every source file. The map is a capped overview (`--max-chars 12000`), not a full copy. When a repository is too big for the budget, the map reduces per-file detail (25 → 3 symbols) instead of dropping files.
+- The skill itself is cheap to load: `SKILL.md` is about 1.3k tokens. Details live in `references/REFERENCE.md`, which the agent reads only when needed.
+
+**Speed** (≈2,500 Python files, Windows, `--depth 3`):
+
+| | Cold, first call | Repeat calls (`--query`, `--impact`, `--changed`, map) |
+|---|---|---|
+| Python engine | ~3.2 s (parallel parsing) | **~0.8 s** (incremental cache: only changed files are re-parsed) |
+| With the optional Rust engine | ~2.5 s | **~0.8 s** |
+
+The cache lives in your user cache folder, never in the project. Files edited less than 2 s before a scan are never cached. Set `CARTOGRAPHER_NO_CACHE=1` to disable it.
+
+| Behaviour | Without Cartographer | With Cartographer |
+|---|---|---|
+| Finding the right file | `ls -R`, `find`, opening files to guess | `--query` ranking (TF-IDF over paths, symbols, docstrings, imports) |
+| Reading code | Whole file into context | Exact lines `[L18-23]` ± 5 context |
+| Editing a shared file | Breaks callers it never saw | `--impact` lists importers, related tests and a risk level |
+| Long tasks | Forgets decisions after compaction | `--status` restores objective, progress and next steps in a few lines |
+| Finishing | "Done!" with a hidden syntax error | `--verify` (state + `git status`) with caret at the failing line |
+
+---
+
+## 🔍 Sample Output
+
+### `map_workspace.py --query "invoice total vat discount" --top 3`
+
+```markdown
+# Workspace Map: `acme-api` — query: `invoice total vat discount`
+
+**Root:** `/home/dev/acme-api`
+**Engine:** rust (cartographer-core 1.5.0)
+**Stats:** 11 files scanned; showing top 2 relevant (terms: invoice, total, vat, discount)
+
+## Relevant Files (most relevant first)
+
+### 1. `app/billing.py` (score 101.2; matched: invoice, total, vat, discount)
+- imports: `app/models.py`
+- imported by: `tests/test_billing.py`
+- module — Invoice and tax calculation.
+- class Invoice [L7-23] — A customer invoice.
+-   .def __init__(user: User, lines: list[tuple[str, Decimal]], vat_rate: Decimal = Decimal("0.21")) [L10-13]
+-   .def total(discount: Decimal = Decimal("0")) -> Decimal [L18-23] — Subtotal minus discount, plus VAT.
+- def apply_coupon(invoice: Invoice, code: str) -> Decimal [L26-28] — Return the discount for a coupon code.
+- … 1 other symbol(s) not shown
+
+### 2. `tests/test_billing.py` (score 18.2; matched: invoice, total)
+- imports: `app/billing.py`
+- def test_total() [L3-4]
+
+## Entry Points
+
+- console script `acme` → app.cli:main (from `pyproject.toml`)
+- `app/main.py` (main guard, conventional name)
+
+## Suggested Checks
+
+- `ruff check .`; `python -m pytest`; `python3 <skill_dir>/scripts/checkpoint_manager.py --verify`
+```
+
+### `surgical_read.py --file app/billing.py --symbol Invoice.total --context 2`
+
+```text
+# app/billing.py — Showing Lines 16-25 of 28 total lines (target 18-23, ±2 context; ':' = context)
+16 :         return sum((amount for _, amount in self.lines), Decimal("0"))
+17 :
+18 |     def total(self, discount: Decimal = Decimal("0")) -> Decimal:
+19 |         """Subtotal minus discount, plus VAT."""
+20 |         base = self.subtotal() - discount
+21 |         if base < 0:
+22 |             raise ValueError("discount larger than subtotal")
+23 |         return (base * (1 + self.vat_rate)).quantize(Decimal("0.01"))
+24 :
+25 :
+```
+
+### `map_workspace.py --impact app/models.py`
+
+```markdown
+## `app/models.py`
+
+- Direct importers (4): `app/auth.py`, `app/billing.py`, `app/routes/users.py`, `tests/test_models.py`
+- Transitive importers (2): `app/main.py`, `tests/test_billing.py`
+- Related tests: `tests/test_billing.py`, `tests/test_models.py`
+- Risk: **MEDIUM** — review every importer above before changing public signatures
+```
+
+---
+
+## 🧭 The 4 Laws
+
+1. **Skeleton Survey First.** No `ls -R` / `find` / whole-file reads at the start; run `map_workspace.py --query "<task keywords>"`.
+2. **Surgical Reading Only.** For files over 120 lines, read only the target block with `surgical_read.py --start/--end` or `--symbol`.
+3. **Telegraphic Breadcrumbs.** Multi-step tasks keep `.cartographer_state.md` up to date in terse one-line entries.
+4. **Zero-Error Verification.** `checkpoint_manager.py --verify` must pass; on terminal errors, focus on the ≤ 5 root-cause lines.
+
+Full agent instructions live in [`SKILL.md`](SKILL.md).
+
+## 🛠️ CLI Reference
+
+```bash
+# Map
+python3 scripts/map_workspace.py --query "jwt refresh token" --top 10   # ranked, with line ranges
+python3 scripts/map_workspace.py --path . --depth 4 --max-chars 12000   # full compact map
+python3 scripts/map_workspace.py --find Invoice.total                    # where is it defined (any language)
+python3 scripts/map_workspace.py --impact "app/models.py,src/api.ts"    # who depends on these files
+python3 scripts/map_workspace.py --changed                              # uncommitted + untracked vs HEAD
+python3 scripts/map_workspace.py --changed main                         # everything that differs from main
+python3 scripts/map_workspace.py --json                                 # machine-readable analysis
+
+# Surgical reading
+python3 scripts/surgical_read.py --file app/billing.py --start 18 --end 23   # ±5 context by default
+python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice.total
+python3 scripts/surgical_read.py --file web/app.ts --symbol render --context 0
+python3 scripts/surgical_read.py --file docs/guide.md --symbol "Installation"
+
+# Checkpoints (telegraphic)
+python3 scripts/checkpoint_manager.py --init "VAT fix; tests pass"
+python3 scripts/checkpoint_manager.py --update --next "fix rounding;add 0% test"
+python3 scripts/checkpoint_manager.py --update --done "fix rounding" --files "app/billing.py" --note "Decimal not float"
+python3 scripts/checkpoint_manager.py --status            # --full also shows archived steps
+python3 scripts/checkpoint_manager.py --verify            # state + --files + git status
+python3 scripts/checkpoint_manager.py --clean
+```
+
+On Windows use `python` or `py -3` instead of `python3`.
+
+### What gets analyzed
+
+| Feature | Coverage |
+|---|---|
+| Skeletons + line ranges | **Python** (`ast`: full signatures with type hints and defaults, decorators included). **JS/TS/JSX/TSX, Go, Rust, Java, Kotlin, C#, Swift, PHP** (block end found by brace matching that skips strings, char literals, comments and multi-line strings). **Ruby** (`end` matching). Every symbol gets `[Lstart-end]`. Markdown headings get `[Lline]`. |
+| Relevance ranking | TF-IDF-style scoring over file paths, definition names, member names, docstrings and imports; camelCase/snake_case aware; English + Indonesian stopwords |
+| Dependencies | `package.json`, `pyproject.toml` (PEP 621 + Poetry), `Cargo.toml`, `go.mod`, `requirements.txt` |
+| Entry points | `__main__` guards, `func main`, `fn main`, Java/C# `static void main`/`Main`, Kotlin `fun main`, Swift `@main`, `bin` / `main` fields, console scripts, conventional names |
+| Suggested checks | pytest/unittest, ruff, mypy, npm/pnpm/yarn/bun scripts, `tsc`, go, cargo, make, Maven, Gradle, dotnet, Composer, Bundler, SwiftPM |
+| Import graph | Python (absolute + relative), JS/TS (relative, `@/`, `~/`, `require`, dynamic `import()`), Go module packages |
+| Surgical `--symbol` / `--find` | Every supported language, qualified `Class.method`; uses the map's own ranges, so the two always agree. Markdown sections too |
+| Verification | Python, JSON, `.ipynb`, TOML (Python 3.11+), Markdown/text UTF-8, with caret at the failing line |
+| Ignored | `.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `target`, `vendor`, … plus the root `.gitignore` |
+
+---
+
+## 🦀 Optional Rust Engine (Python + Rust hybrid)
+
+```text
+python3 scripts/map_workspace.py ...        ← same command, same output
+   ├─ cartographer-core installed? ── yes → Rust: walk + parse in parallel → JSON (schema 1)
+   │                                          → Python: validate, rank, build graph, render Markdown
+   └─ missing / failed / wrong version ──→ pure Python engine (automatic fallback)
+```
+
+| | Python engine | Rust engine |
+|---|---|---|
+| Install | none | `python3 scripts/install_core.py` |
+| Raw scan, ~2,500 Python files (sequential Python / parallel Python / Rust) | 12.9 s / 3.2 s | **~1.0 s** |
+| Output | reference | **byte-identical** (parity tests in CI) |
+
+*Measured on one Windows machine; your numbers will differ. With the incremental cache, repeat calls cost about the same with either engine, so the Rust engine mainly helps the first scan of very large repositories.*
+
+Safety guarantees:
+
+- The skill never downloads anything by itself.
+- Downloads are SHA-256 verified, HTTPS only, and the binary's version and schema are probed before it is installed.
+- The engine's JSON is validated strictly. A wrong schema, unsafe paths or malformed data trigger the Python fallback.
+- Fallback also works per file: any Python file the Rust parser cannot handle is re-analyzed by CPython's own `ast`.
+
+```bash
+python3 scripts/install_core.py                 # prebuilt binary for your OS/CPU
+python3 scripts/install_core.py --from-source   # build with cargo
+python3 scripts/install_core.py --check
+python3 scripts/install_core.py --uninstall
+```
+
+Prebuilt targets: Windows x64, Linux x64/ARM64 (static musl), macOS Intel/Apple Silicon.
+
+---
+
+## 📁 Repository Layout
+
+```text
+cartographer/
+- SKILL.md                        # Agent instructions (4 Laws), ~1.3k tokens
+- references/REFERENCE.md         # Errors, tuning, examples, Rust engine (loaded on demand)
+- CHANGELOG.md
+- scripts/map_workspace.py        # Skeleton map, --query ranking, --impact, --changed, --json
+- scripts/surgical_read.py        # Line-exact reader (--start/--end or --symbol)
+- scripts/checkpoint_manager.py   # Telegraphic state + verifier
+- scripts/install_core.py         # Optional Rust engine installer (SHA-256 verified)
+- assets/STATE_TEMPLATE.md        # Template for .cartographer_state.md
+- core/                           # Rust engine source (cartographer-core)
+- benchmarks/token_benchmark.py   # Reproduces the token table above
+- tests/                          # unittest suite incl. Rust/Python parity tests
+- .github/workflows/ci.yml        # Python matrix + Rust build/clippy/parity
+- .github/workflows/release.yml   # Tag v* → binaries for 5 targets + SHA256SUMS
+- README.md
+- LICENSE
+```
+
+## 🤝 Contributing
+
+1. Fork the repo and create a branch: `git checkout -b feat/my-idea`.
+2. Keep the Python scripts **standard-library only** and cross-platform. The Python engine is the reference implementation.
+3. If you change extraction, ignore rules or the JSON contract, change **both** engines (`scripts/map_workspace.py` and `core/src/`). Bump `SCHEMA_VERSION` in both if the JSON shape changes.
+4. Run the tests:
+   - `python -m unittest discover -s tests -v` (parity tests run automatically once `core` is built)
+   - `cargo test --manifest-path core/Cargo.toml`
+   - `cargo clippy --manifest-path core/Cargo.toml -- -D warnings`
+5. Open a pull request with a clear description and sample output.
+
+**Releasing:**
+
+1. Keep the version identical in `core/Cargo.toml`, `scripts/map_workspace.py` (`__version__`) and `SKILL.md`.
+2. Set `DEFAULT_REPO` in `scripts/install_core.py`.
+3. Push tag `vX.Y.Z`.
+
+## 📄 License
+
+[MIT](LICENSE) © 2026 Cartographer Contributors

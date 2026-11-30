@@ -1,0 +1,4 @@
+# Keep LF everywhere: byte-exact parity tests and `cargo fmt --check` depend on it.
+* text=auto eol=lf
+*.png binary
+*.exe binary

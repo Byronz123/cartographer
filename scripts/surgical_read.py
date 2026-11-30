@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Cartographer surgical reader: print only the lines you need, with line numbers.
+
+Use the [L<start>-<end>] ranges from map_workspace.py instead of loading whole
+files into the context window.
+
+    python3 surgical_read.py --file src/app.py --start 120 --end 168
+    python3 surgical_read.py --file src/app.py --symbol UserService.save
+    python3 surgical_read.py --file src/app.py --start 120            # 80 lines from 120
+
+Target lines are printed as `  45 | code`; context lines as `  40 : code`.
+Standard library only. Works on Windows, macOS and Linux.
+"""
+
+import argparse
+import ast
+import re
+import sys
+import warnings
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import map_workspace  # noqa: E402  (same directory, stdlib only; shares the extractors)
+
+BOM = chr(0xFEFF)  # UTF-8 byte order mark, stripped like CPython does
+
+DEFAULT_CONTEXT = 5
+DEFAULT_SPAN = 80
+DEFAULT_MAX_LINES = 400
+MAX_LINE_CHARS = 500
+BRACE_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".c", ".h",
+              ".cpp", ".hpp", ".cs", ".kt", ".swift", ".php", ".scala", ".dart"}
+DECL_WORDS = r"(?:function|class|def|fn|func|struct|interface|type|enum|trait|impl|const|let|var|module|object)"
+
+
+class ReadError(Exception):
+    pass
+
+
+APPROX = []  # notes about approximate symbol ranges, appended to the header line
+
+
+def out(text):
+    try:
+        sys.stdout.write(text + "\n")
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "ascii"
+        sys.stdout.write((text + "\n").encode(enc, errors="replace").decode(enc))
+
+
+def load_lines(path):
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ReadError(f"cannot read {path}: {exc.strerror or exc}")
+    if b"\x00" in data[:8192]:
+        raise ReadError(f"{path} looks like a binary file; refusing to print it")
+    text = data.decode("utf-8", errors="replace")
+    if text.startswith(BOM):
+        text = text[1:]
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+# --------------------------------------------------------------------------- #
+# Symbol lookup
+# --------------------------------------------------------------------------- #
+def _python_symbols(source):
+    """Yield (qualified_name, start_line, end_line) for every class/def at any depth."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return
+    stack = [(tree, "")]
+    while stack:
+        node, prefix = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                qual = f"{prefix}{child.name}"
+                start = min([child.lineno] + [d.lineno for d in child.decorator_list])
+                yield qual, start, child.end_lineno or child.lineno
+                stack.append((child, qual + "."))
+            elif not isinstance(child, ast.expr):
+                stack.append((child, prefix))
+
+
+_PY_DECL = re.compile(r"^([ \t]*)(?:async[ \t]+)?(?:def|class)[ \t]+([A-Za-z_]\w*)")
+
+
+def _python_symbols_by_indent(lines):
+    """Fallback for files CPython cannot parse: locate defs/classes by indentation."""
+    found = []
+    stack = []  # (indent, name)
+    for i, line in enumerate(lines):
+        m = _PY_DECL.match(line)
+        if not m:
+            continue
+        indent = len(m.group(1).expandtabs(8))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        qual = ".".join([name for _, name in stack] + [m.group(2)])
+        start = i
+        while start > 0 and lines[start - 1].strip().startswith("@"):
+            start -= 1
+        end = i
+        for j in range(i + 1, len(lines)):
+            text = lines[j]
+            if not text.strip():
+                continue
+            body_indent = len(text.expandtabs(8)) - len(text.expandtabs(8).lstrip())
+            if body_indent <= indent and not text.lstrip().startswith((")", "]", "}")):
+                break
+            end = j
+        found.append((qual, start + 1, end + 1))
+        stack.append((indent, m.group(2)))
+    return found
+
+
+def _brace_end(lines, start_idx):
+    """Line index where the brace block opened at/after start_idx closes (strings/comments aware)."""
+    depth = 0
+    opened = False
+    in_block_comment = False
+    for i in range(start_idx, len(lines)):
+        line = lines[i]
+        k = 0
+        quote = None
+        while k < len(line):
+            c = line[k]
+            if in_block_comment:
+                if line.startswith("*/", k):
+                    in_block_comment = False
+                    k += 2
+                    continue
+                k += 1
+                continue
+            if quote:
+                if c == "\\":
+                    k += 2
+                    continue
+                if c == quote:
+                    quote = None
+                k += 1
+                continue
+            if line.startswith("//", k):
+                break
+            if line.startswith("/*", k):
+                in_block_comment = True
+                k += 2
+                continue
+            if c in "\"'`":
+                quote = c
+            elif c == "{":
+                depth += 1
+                opened = True
+            elif c == "}":
+                depth -= 1
+                if opened and depth <= 0:
+                    return i
+            k += 1
+        if not opened and i > start_idx and line.strip().endswith(";"):
+            return i  # declaration without a body (e.g. `type X = Y;`)
+    return start_idx if not opened else len(lines) - 1
+
+
+def find_symbol(path, lines, symbol):
+    """Return (start_line, end_line) of a symbol, or raise ReadError with suggestions."""
+    ext = path.suffix.lower()
+    if ext in (".py", ".pyw"):
+        found = list(_python_symbols("\n".join(lines) + "\n"))
+        if not found:
+            # The file does not parse (or has no defs): fall back to indentation.
+            found = _python_symbols_by_indent(lines)
+            if found:
+                APPROX.append("file does not parse; range found by indentation, check its edges")
+        exact = [s for s in found if s[0] == symbol]
+        if not exact:
+            exact = [s for s in found if s[0].split(".")[-1] == symbol]
+        if len(exact) == 1:
+            return exact[0][1], exact[0][2]
+        if len(exact) > 1:
+            names = ", ".join(f"{q} [L{a}-{b}]" for q, a, b in exact[:10])
+            raise ReadError(f"symbol '{symbol}' is defined {len(exact)} times: {names}. "
+                            "Use a qualified name if they differ, else --start/--end with one range.")
+        names = [q for q, _, _ in found]
+    elif ext in (".md", ".markdown"):
+        pat = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+        for i, line in enumerate(lines):
+            m = pat.match(line)
+            if m and m.group(2).strip().lower() == symbol.strip().lower():
+                level = len(m.group(1))
+                end = len(lines)
+                for j in range(i + 1, len(lines)):
+                    m2 = pat.match(lines[j])
+                    if m2 and len(m2.group(1)) <= level:
+                        end = j
+                        break
+                return i + 1, end
+        names = [pat.match(l).group(2) for l in lines if pat.match(l)]
+    elif ext in map_workspace.REGEX_RULES:
+        # Same extractor and ranges as the map, so `--symbol` and `[La-b]` always agree.
+        syms = map_workspace.extract_regex("\n".join(lines) + "\n", map_workspace.REGEX_RULES[ext])
+        found = map_workspace.qualified_symbols(syms)
+        exact = [(q, a, b) for q, a, b, _ in found if q == symbol]
+        if not exact:
+            exact = [(q, a, b) for q, a, b, _ in found if q.rsplit(".", 1)[-1] == symbol.rsplit(".", 1)[-1]]
+        if len(exact) == 1:
+            return exact[0][1], exact[0][2]
+        if len(exact) > 1:
+            names = ", ".join(f"{q} [L{a}-{b}]" for q, a, b in exact[:10])
+            raise ReadError(f"symbol '{symbol}' is defined {len(exact)} times: {names}. "
+                            "Use a qualified name if they differ, else --start/--end with one range.")
+        names = [q for q, _, _, _ in found]
+    else:
+        name = re.escape(symbol.split(".")[-1])
+        pat = re.compile(rf"^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?"
+                         rf"(?:abstract\s+)?{DECL_WORDS}\s+(?:\([^)]*\)\s*)?{name}\b")
+        for i, line in enumerate(lines):
+            if pat.match(line):
+                end = _brace_end(lines, i) if ext in BRACE_EXTS else i
+                return i + 1, end + 1
+        names = []
+    hint = ""
+    if names:
+        low = symbol.lower().split(".")[-1]
+        close = [n for n in names if low in n.lower()][:8]
+        if close:
+            hint = f" Did you mean: {', '.join(close)}?"
+    raise ReadError(f"symbol '{symbol}' not found in {path}.{hint}")
+
+
+# --------------------------------------------------------------------------- #
+# Rendering
+# --------------------------------------------------------------------------- #
+def render(path, lines, start, end, context, max_lines):
+    total = len(lines)
+    if total == 0:
+        return [f"# {path} — empty file (0 lines)"]
+    if start > total:
+        raise ReadError(f"--start {start} is past the end of {path} ({total:,} lines)")
+    end = min(end, total)
+    first = max(1, start - context)
+    last = min(total, end + context)
+    truncated = False
+    if last - first + 1 > max_lines:
+        last = first + max_lines - 1
+        truncated = True
+    width = len(str(last))
+    header = (f"# {path} — Showing Lines {first:,}-{last:,} of {total:,} total lines "
+              f"(target {start:,}-{end:,}")
+    header += f", ±{context} context; ':' = context)" if context else ")"
+    rows = [header]
+    for n in range(first, last + 1):
+        text = lines[n - 1]
+        if len(text) > MAX_LINE_CHARS:
+            text = text[:MAX_LINE_CHARS] + f" … [+{len(text) - MAX_LINE_CHARS} chars]"
+        mark = "|" if start <= n <= end else ":"
+        rows.append(f"{n:>{width}} {mark} {text}" if text else f"{n:>{width}} {mark}")
+    if truncated:
+        if last < end:
+            rows.append(f"# … stopped at --max-lines {max_lines}. "
+                        f"Continue with: --start {last + 1} --end {end}")
+        else:
+            rows.append(f"# … trailing context cut at --max-lines {max_lines}; target fully shown.")
+    return rows
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Print only the requested lines of a file, numbered.")
+    parser.add_argument("--file", required=True, help="File to read")
+    parser.add_argument("--start", type=int, help="First target line (1-based)")
+    parser.add_argument("--end", type=int, help=f"Last target line (default: start + {DEFAULT_SPAN - 1})")
+    parser.add_argument("--symbol", help="Read a class/function/heading by name (e.g. Repo.save)")
+    parser.add_argument("--context", type=int, default=DEFAULT_CONTEXT,
+                        help=f"Extra lines above/below the target (default {DEFAULT_CONTEXT})")
+    parser.add_argument("--max-lines", type=int, default=DEFAULT_MAX_LINES,
+                        help=f"Hard cap on printed lines (default {DEFAULT_MAX_LINES})")
+    args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (ValueError, OSError):
+            pass
+
+    APPROX.clear()
+    path = Path(args.file)
+    if not path.is_file():
+        out(f"error: '{args.file}' is not a file")
+        return 2
+    if args.symbol and (args.start is not None or args.end is not None):
+        out("error: use either --symbol or --start/--end, not both")
+        return 2
+    if args.symbol is None and args.start is None:
+        out("error: pass --start <line> (with optional --end) or --symbol <name>")
+        return 2
+    if args.context < 0 or args.max_lines < 1:
+        out("error: --context must be >= 0 and --max-lines >= 1")
+        return 2
+    try:
+        lines = load_lines(path)
+        if args.symbol:
+            start, end = find_symbol(path, lines, args.symbol)
+        else:
+            start = args.start
+            end = args.end if args.end is not None else start + DEFAULT_SPAN - 1
+            if start < 1:
+                raise ReadError("--start must be >= 1")
+            if end < start:
+                raise ReadError(f"--end ({end}) must be >= --start ({start})")
+        rows = render(path.as_posix(), lines, start, end, args.context, args.max_lines)
+        if APPROX:
+            rows[0] += f" ⚠ {APPROX[0]}"
+        for row in rows:
+            out(row)
+    except ReadError as exc:
+        out(f"error: {exc}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} / ${{ matrix.os }} (pure Python engine)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Smoke test - map this repository
+        run: python scripts/map_workspace.py --path . --max-tokens 4000 --engine python
+
+      - name: Smoke test - impact report
+        run: python scripts/map_workspace.py --path . --impact scripts/map_workspace.py --engine python
+
+      - name: Smoke test - query map and surgical read
+        run: |
+          python scripts/map_workspace.py --path . --query "surgical read line range" --engine python
+          python scripts/surgical_read.py --file scripts/map_workspace.py --symbol GitIgnore.ignored
+
+      - name: Smoke test - verify scripts
+        run: python scripts/checkpoint_manager.py --verify --no-git --files "scripts/map_workspace.py,scripts/checkpoint_manager.py,scripts/install_core.py,scripts/surgical_read.py,benchmarks/token_benchmark.py"
+
+  rust:
+    name: Rust engine + parity / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Format check
+        run: cargo fmt --manifest-path core/Cargo.toml --check
+
+      - name: Clippy
+        run: cargo clippy --manifest-path core/Cargo.toml --release --locked -- -D warnings
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path core/Cargo.toml --release --locked
+
+      - name: Build engine
+        run: cargo build --manifest-path core/Cargo.toml --release --locked
+
+      - name: Parity tests (Rust output must equal Python output)
+        shell: bash
+        run: |
+          export CARTOGRAPHER_CORE="$PWD/core/target/release/cartographer-core$([ "$RUNNER_OS" = Windows ] && echo .exe)"
+          python -m unittest discover -s tests -v
+          python scripts/map_workspace.py --path . --engine rust --max-tokens 4000

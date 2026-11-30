@@ -1,0 +1,102 @@
+# Cartographer Reference
+
+Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning, or the Rust engine.
+
+## Map output, section by section
+
+| Section | Use it to |
+|---|---|
+| **Engine / Budget** | Which engine ran and whether detail was reduced to fit `--max-chars` |
+| **Entry Points** | Find where execution starts (`__main__`, `func main`, `bin`, console scripts) |
+| **Project Signals** | Find test dirs, config files, and the **Suggested checks** for Law 4 |
+| **Dependencies** | Infer framework conventions before opening code |
+| **Hotspots** | See the most-imported files; changing them has the widest impact |
+| **Tree / Skeleton** | Get symbols with `[L<start>-<end>]` ranges (Python includes decorators) |
+| **Test Files** | One line per test file in the full map; `--query` shows their symbols |
+
+The full map degrades gracefully when it does not fit the character budget:
+
+1. First the number of symbols per file goes down: 25 → 12 → 6 → 4 → 3.
+2. Next the tree is compacted.
+3. Only as a last resort is the output truncated.
+
+A `**Budget:**` line says when this happened. Use `--query` or `--path <subdir>` for full detail.
+
+## Tuning
+
+| Situation | Command |
+|---|---|
+| Output mentions Budget or truncated | `--query "..."`, `--path ./src/api`, `--depth 2`, or `--max-chars 25000` |
+| Monorepo | `--depth 2` first, then one package with `--path` |
+| `--query` finds nothing | Use identifiers seen in the full map; English/Indonesian filler words are ignored |
+| Force engine (debugging) | `--engine python` or `--engine rust` (both skip the cache) |
+| Disable cache | Set `CARTOGRAPHER_NO_CACHE=1` |
+| Machine-readable output | `--json` |
+
+**Cache.**
+
+- Analyses are cached per file, keyed by size and modification time.
+- Location: `%LOCALAPPDATA%\cartographer\cache` on Windows, `~/.cache/cartographer` elsewhere, or `$CARTOGRAPHER_CACHE_DIR`. Nothing is written into the project.
+- Files changed less than 2 s before a scan started are never cached.
+
+## Telegraph style
+
+| Bloated | Telegraphic |
+|---|---|
+| `I have now successfully finished refactoring the invoice calculation logic` | `invoice calc refactored → Invoice.total()` |
+| `We decided that it would be better to use Decimal instead of float` | `VAT: Decimal not float (rounding)` |
+| `The next thing to do is to write some tests for the new function` | `test Invoice.total 0%/21% VAT` |
+
+Entries over 160 characters trigger a warning. Only the newest 12 completed steps stay visible. Older steps move to `## Archive`; see them with `--status --full`.
+
+## Worked examples
+
+**A — "Why does login fail with an expired token?"**
+
+1. `map_workspace.py --query "login token expired jwt"` → #1 `auth/jwt.py`: `def decode_token(token: str) -> Claims [L40-71]`.
+2. `surgical_read.py --file auth/jwt.py --start 40 --end 71` reads 32 lines instead of 600.
+3. Answer. Nothing was edited, so no state file and no verify.
+
+**B — "Rename `get_user` to `fetch_user`"**
+
+1. `--query "get user"` → `app/users.py` (a Hotspot).
+2. `--impact app/users.py` → 6 importers, tests in `tests/test_users.py`.
+3. `--init "rename get_user→fetch_user; tests pass"`, then `--update --next "rename def;fix 6 importers;run tests"`.
+4. For each importer: `surgical_read.py --symbol <caller>`, edit, then `--update --done ... --files ...`.
+5. `--verify` ✔, then `pytest tests/test_users.py`, then the full suite.
+6. Ask about the state file.
+
+**C — Resume after compaction:** `--status`, then `map_workspace.py --changed`, then continue at the Current Active Step.
+
+**D — "Review my changes":** `--changed` (or `--changed main`), then surgical reads of the changed symbols, then `--verify` and the suggested checks.
+
+## Error messages
+
+| Message | Action |
+|---|---|
+| `No file matched query` | Rephrase with identifiers from the full map shown below the note |
+| `**Budget:** symbols capped ...` | Use `--query` or `--path` for full detail |
+| `Output truncated at N chars` | Narrow `--path`, lower `--depth`, or raise `--max-chars` |
+| `symbol 'X' not found ... Did you mean` | Use a suggested or qualified name (`Class.method`), or `--start/--end` |
+| `symbol 'X' is defined N times` | Use `--start/--end` with one of the listed ranges |
+| `range found by indentation` | File has a syntax error; check the edges of the shown block |
+| `--start N is past the end` | The file changed; re-run the map |
+| `stopped at --max-lines` | Run the printed continue command only if you really need more |
+| `... already exists. Use --status` | Run `--status`; resume, or `--force` only with user approval |
+| `nothing to update` | Add `--done`, `--next`, `--active`, `--files` or `--note` |
+| `⚠ ... keep entries telegraphic` | Shorten future entries |
+| `not a git repository ... --changed needs git` | Use `--query` or the full map |
+| `**Engine:** python (... rust engine skipped: ...)` | Nothing; output is complete |
+| `python3: command not found` | Use `python` or `py -3` |
+
+## Optional Rust engine
+
+- `cartographer-core` is about 10× faster on cold scans of very large repositories. Its output is identical to the Python engine.
+- It is used automatically when found in `<skill_dir>/bin/`, on `PATH`, or at `$CARTOGRAPHER_CORE`. On any problem, the Python engine takes over.
+- Installing it downloads or builds a binary, so **ask the user first**. Suggest it only when maps are slow.
+
+```bash
+python3 "<skill_dir>/scripts/install_core.py"                 # prebuilt, SHA-256 verified
+python3 "<skill_dir>/scripts/install_core.py" --from-source   # needs cargo
+python3 "<skill_dir>/scripts/install_core.py" --check
+```
