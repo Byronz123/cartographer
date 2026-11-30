@@ -301,7 +301,7 @@ def _pointer(path, lineno, col):
         lineno = len(lines)
         while lineno > 1 and not lines[lineno - 1].strip():
             lineno -= 1
-        col = None
+        col = len(lines[lineno - 1].rstrip()) + 1  # caret just after the last character
     if not 1 <= lineno <= len(lines):
         return ""
     raw = lines[lineno - 1]

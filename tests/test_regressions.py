@@ -91,8 +91,10 @@ class TestCheckpointRegressions(TempProject):
         """Python <= 3.9 reports 'unexpected EOF' one line past the end of the file."""
         path = self.write("eof.py", "def f(x):\n    return (x +\n\n")
         pointer = checkpoint_manager._pointer(path, 4, 1)
-        self.assertIn("return (x +", pointer)
-        self.assertNotIn("^", pointer)
+        code_line, caret_line = pointer.strip("\n").split("\n")
+        self.assertEqual(code_line.strip(), "return (x +")
+        # caret sits right after the last character, where the missing ')' belongs
+        self.assertEqual(caret_line.index("^"), code_line.index("+") + 1)
 
     def test_verify_accepts_bom_and_coding_cookie(self):
         (self.root / "bom.py").write_bytes(BOM + b"x = 1\n")
