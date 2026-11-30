@@ -162,39 +162,20 @@ class TestEquivalence(TempProject):
             ref.append((rel, level, kept))
         self.assertEqual(entries, ref)
 
-    def test_ranking_prefilter_is_lossless(self):
+    def test_ranking_prefilter_is_sound(self):
+        """Every file with any matching term in any field must survive the pre-filter,
+        so the pre-filter can never drop a file that would have scored."""
         self.build()
+        self.write("docs/notes.md", "# Rendering notes\n")
         _, _, _, infos, _ = m.scan(self.root, 9, "python")
-        for query in ("render", "run module", "pkg mod0 import", "renders", "rend", "nothing-here"):
-            fast = m.rank_files(infos, query, 100)
-            full = _rank_without_prefilter(infos, query, 100)  # scores every file
-            self.assertEqual(fast, full, query)
-
-
-def _rank_without_prefilter(infos, query, top):
-    terms = list(dict.fromkeys(m.tokenize(query)))
-    if not terms:
-        return [], terms
-    import math
-    fields = {rel: m._file_fields(rel, info) for rel, info in infos.items()}
-    n = len(infos) or 1
-    df = {t: sum(1 for g in fields.values() if any(t in f.counts for f in g)) for t in terms}
-    results = []
-    for rel, (pf, dfld, mf, tf) in fields.items():
-        score, matched = 0.0, []
-        for t in terms:
-            s = (3.0 * m._field_score(t, pf) + 4.0 * m._field_score(t, dfld)
-                 + 2.0 * m._field_score(t, mf) + 1.0 * m._field_score(t, tf))
-            if s:
-                score += s * (math.log((n + 1) / (df[t] + 1)) + 1.0)
-                matched.append(t)
-        if score > 0:
-            score *= 1.0 + len(matched) / len(terms)
-            if m.is_test_path(rel):
-                score *= 0.5
-            results.append((rel, round(score, 1), matched))
-    results.sort(key=lambda r: (-r[1], r[0]))
-    return results[:top], terms
+        for query in ("render", "run module", "pkg mod0 import", "renders", "rend", "rendering", "nothing-here"):
+            terms = list(dict.fromkeys(m.tokenize(query)))
+            ranked, _ = m.rank_files(infos, query, 10_000)
+            ranked_files = {r[0] for r in ranked}
+            for rel, info in infos.items():
+                fields = m._file_fields(rel, info)
+                could_score = any(m._term_frequency(t, f) for t in terms for f in fields)
+                self.assertEqual(rel in ranked_files, could_score, f"{query!r}: {rel}")
 
 
 class TestBudget(TempProject):

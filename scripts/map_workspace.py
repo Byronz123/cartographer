@@ -2365,9 +2365,9 @@ def tokenize(text):
 
 
 class _Field:
-    """Token bag with precomputed counts and stems (built once per file per query)."""
+    """Token bag with precomputed counts, stems and length (built once per file per query)."""
 
-    __slots__ = ("counts", "stems")
+    __slots__ = ("counts", "stems", "length")
 
     def __init__(self, tokens):
         counts = {}
@@ -2375,19 +2375,38 @@ class _Field:
             counts[t] = counts.get(t, 0) + 1
         self.counts = counts
         self.stems = {_stem(t) for t in counts}
+        self.length = len(tokens)
+
+
+# Ranking fields and weights: path, top-level definition names, member names, the
+# module docstring (what the file is *for*), and all other symbol/import text.
+RANK_FIELDS = ("path", "def", "mem", "doc", "text")
+RANK_WEIGHTS = (3.0, 4.0, 2.0, 3.0, 1.0)
+BM25_K1 = 1.2  # textbook BM25 parameters, deliberately not tuned to the eval set
+BM25_B = 0.75
 
 
 def _file_fields(rel, info):
-    """Token fields: path, top-level definition names, member names, other symbol text."""
-    defs, members, text = [], [], []
+    """Fields in RANK_FIELDS order: path, definitions, members, module doc, other text."""
+    defs, members, text, doc = [], [], [], []
     for sym in info.get("symbols") or []:
         nm = symbol_name(sym)
         if nm:
             (members if sym.startswith("  .") else defs).extend(tokenize(nm))
-        text.extend(tokenize(sym))
+        (doc if sym.startswith("module") else text).extend(tokenize(sym))
     for imp in info.get("imports") or []:
         text.extend(tokenize(imp if isinstance(imp, str) else imp[2] + " " + " ".join(imp[3])))
-    return _Field(tokenize(rel)), _Field(defs), _Field(members), _Field(text)
+    return _Field(tokenize(rel)), _Field(defs), _Field(members), _Field(doc), _Field(text)
+
+
+def _term_frequency(term, field):
+    """Exact count; 0.5 for a prefix ("pars" → "parser") or plural/verb form match; else 0."""
+    exact = field.counts.get(term, 0)
+    if exact:
+        return exact
+    if len(term) >= 3 and (_stem(term) in field.stems or any(t.startswith(term) for t in field.counts)):
+        return 0.5
+    return 0.0
 
 
 def _field_score(term, field):
@@ -2431,7 +2450,7 @@ def relevant_symbols(symbols, terms, limit=15):
 
 
 def rank_files(infos, query, top):
-    """Return [(rel, score, matched_terms)] for the most relevant files (TF-IDF style)."""
+    """Return [(rel, score, matched_terms)] for the most relevant files (BM25F-style)."""
     terms = list(dict.fromkeys(tokenize(query)))
     if not terms:
         return [], terms
@@ -2452,13 +2471,21 @@ def rank_files(infos, query, top):
         for t in terms:
             if any(t in f.counts for f in group):
                 df[t] += 1
+    # BM25 length normalisation per field: a long file must not win just because it
+    # contains more words. Average lengths are taken over the candidate files.
+    avg = [max(1.0, sum(g[i].length for g in fields.values()) / max(1, len(fields)))
+           for i in range(len(RANK_FIELDS))]
     results = []
-    for rel, (path_f, def_f, mem_f, text_f) in fields.items():
+    for rel, group in fields.items():
         score = 0.0
         matched = []
         for t in terms:
-            s = (3.0 * _field_score(t, path_f) + 4.0 * _field_score(t, def_f)
-                 + 2.0 * _field_score(t, mem_f) + 1.0 * _field_score(t, text_f))
+            s = 0.0
+            for i, field in enumerate(group):
+                tf = _term_frequency(t, field)
+                if tf:
+                    norm = BM25_K1 * (1 - BM25_B + BM25_B * field.length / avg[i])
+                    s += RANK_WEIGHTS[i] * tf * (BM25_K1 + 1) / (tf + norm)
             if s:
                 idf = math.log((n + 1) / (df[t] + 1)) + 1.0
                 score += s * idf

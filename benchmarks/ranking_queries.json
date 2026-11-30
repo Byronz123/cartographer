@@ -1,5 +1,5 @@
 {
- "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = the running Python's Lib folder without site-packages; 'repo' = this repository. Queries with kind=concept describe the task without naming the module.",
+ "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = the running Python's Lib folder without site-packages; 'repo' = this repository. Queries with kind=concept describe the task without naming the module. kind=holdout: concept queries never used for tuning (generalization check).",
  "queries": [
   {
    "corpus": "stdlib",
@@ -651,6 +651,85 @@
     "http/cookiejar.py"
    ],
    "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "compute message digest of bytes",
+   "expect": [
+    "hashlib.py",
+    "hmac.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "serialize python objects to a byte stream",
+   "expect": [
+    "pickle.py",
+    "shelve.py",
+    "copyreg.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "schedule events to run at specific times",
+   "expect": [
+    "sched.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "persistent dictionary stored on disk",
+   "expect": [
+    "shelve.py",
+    "dbm/__init__.py",
+    "dbm/dumb.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "print a month grid of days",
+   "expect": [
+    "calendar.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "guess content type of a file from its name",
+   "expect": [
+    "mimetypes.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "parse robots exclusion rules for crawlers",
+   "expect": [
+    "urllib/robotparser.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "references that do not keep objects alive",
+   "expect": [
+    "weakref.py",
+    "_weakrefset.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "trace function calls and executed lines",
+   "expect": [
+    "trace.py",
+    "bdb.py"
+   ],
+   "kind": "holdout"
   }
  ]
 }

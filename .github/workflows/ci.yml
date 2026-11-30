@@ -84,3 +84,6 @@ jobs:
           export CARTOGRAPHER_CORE="$PWD/core/target/release/cartographer-core$([ "$RUNNER_OS" = Windows ] && echo .exe)"
           python -m unittest discover -s tests -v
           python scripts/map_workspace.py --path . --engine rust --max-tokens 4000
+
+      - name: Ranking quality gate (top-1 / top-5 on the eval set)
+        run: python benchmarks/ranking_eval.py --min-top1 0.85 --min-top5 0.95
