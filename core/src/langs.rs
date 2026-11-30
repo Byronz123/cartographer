@@ -275,12 +275,166 @@ pub fn flavor_of2(lang: Lang2) -> Flavor {
     }
 }
 
+pub fn indent_of(line: &str) -> usize {
+    indent(line)
+}
+
 fn indent(line: &str) -> usize {
     line.chars().count() - py_lstrip(line).chars().count()
 }
 
 fn char_len_at(s: &str, k: usize) -> usize {
     s[k..].chars().next().map(char::len_utf8).unwrap_or(1)
+}
+
+static JS_REGEX_LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/[A-Za-z]*").unwrap());
+const REGEX_AFTER: &str = "(,=:[!&|?{};+-*%~^"; // not < > (JSX closing tags)
+const REGEX_KEYWORDS: &[&str] = &[
+    "return", "typeof", "case", "delete", "void", "throw", "in", "of", "yield", "await", "else",
+];
+const JS_CONTINUES: &[&str] = &[
+    "=>", "(", "[", "{", ",", "+", "-", "*", "/", "%", "&&", "||", "??", "?", ":", "=", ".", "`",
+    "\\",
+];
+const JS_CONTINUATION_START: &[&str] = &[
+    ".", "?", ":", "&&", "||", "??", "+", "-", "*", "/", "%", ",", "{", "(", "[", ")", "]", "`",
+    "=>", "=",
+];
+
+/// Cross-line lexer state (mirrors LexState in map_workspace.py).
+#[derive(Default)]
+pub struct LexState {
+    in_block: bool,
+    mquote: Option<&'static str>,
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+fn regex_allowed(line: &str, k: usize, prev: Option<char>) -> bool {
+    match prev {
+        None => return true,
+        Some(p) if REGEX_AFTER.contains(p) => return true,
+        _ => {}
+    }
+    let before = line[..k].trim_end_matches(crate::text::is_py_space);
+    REGEX_KEYWORDS.iter().any(|w| {
+        before.ends_with(w)
+            && !before[..before.len() - w.len()]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident_char)
+    })
+}
+
+/// Code characters of `line` (outside strings, char/regex literals and comments).
+/// Mirrors code_chars() in map_workspace.py; used by block_end() and comment_mask().
+pub fn code_chars(line: &str, state: &mut LexState, flavor: Flavor) -> Vec<char> {
+    let mut out = Vec::new();
+    let n = line.len();
+    let mut k = 0usize;
+    let mut quote: Option<char> = None;
+    let mut prev: Option<char> = None;
+    while k < n {
+        let c = line[k..].chars().next().unwrap_or(' ');
+        if state.in_block {
+            if line[k..].starts_with("*/") {
+                state.in_block = false;
+                k += 2;
+            } else {
+                k += c.len_utf8();
+            }
+            continue;
+        }
+        if let Some(mq) = state.mquote {
+            if c == '\\' {
+                k += 1;
+                if k < n {
+                    k += char_len_at(line, k);
+                }
+            } else if line[k..].starts_with(mq) {
+                k += mq.len();
+                state.mquote = None;
+            } else {
+                k += c.len_utf8();
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == '\\' {
+                k += 1;
+                if k < n {
+                    k += char_len_at(line, k);
+                }
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            k += c.len_utf8();
+            continue;
+        }
+        if line[k..].starts_with("//") || (flavor == Flavor::Php && c == '#') {
+            break;
+        }
+        if line[k..].starts_with("/*") {
+            state.in_block = true;
+            k += 2;
+            continue;
+        }
+        if line[k..].starts_with("\"\"\"") {
+            state.mquote = Some("\"\"\"");
+            k += 3;
+            continue;
+        }
+        match c {
+            '`' => {
+                state.mquote = Some("`");
+                k += 1;
+                continue;
+            }
+            '"' => {
+                quote = Some('"');
+                k += 1;
+                continue;
+            }
+            '\'' => {
+                if flavor == Flavor::CharLit {
+                    k += CHAR_LITERAL.find(&line[k..]).map(|m| m.end()).unwrap_or(1);
+                    continue;
+                }
+                quote = Some('\'');
+                k += 1;
+                continue;
+            }
+            '/' if flavor == Flavor::Plain && regex_allowed(line, k, prev) => {
+                if let Some(m) = JS_REGEX_LITERAL.find(&line[k..]) {
+                    k += m.end();
+                    prev = Some('/');
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+        if !crate::text::is_py_space(c) {
+            prev = Some(c);
+        }
+        k += c.len_utf8();
+    }
+    out
+}
+
+fn next_code_line_continues(lines: &[&str], i: usize) -> bool {
+    for line in lines.iter().skip(i + 1) {
+        let text = py_strip(line);
+        if !text.is_empty() && !text.starts_with("//") {
+            return JS_CONTINUATION_START.iter().any(|p| text.starts_with(p));
+        }
+    }
+    false
 }
 
 /// 0-based index of the last line of the block starting at `start` (see block_end()).
@@ -301,79 +455,21 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
     }
     let mut depth: i64 = 0;
     let mut opened = false;
-    let mut in_block = false;
-    let mut mquote: Option<&str> = None;
+    let mut parens: i64 = 0;
+    let mut state = LexState::default();
     for (i, line) in lines.iter().enumerate().skip(start) {
-        let n = line.len();
-        let mut k = 0usize;
-        let mut quote: Option<char> = None;
-        while k < n {
-            let c = line[k..].chars().next().unwrap_or(' ');
-            if in_block {
-                if line[k..].starts_with("*/") {
-                    in_block = false;
-                    k += 2;
-                } else {
-                    k += c.len_utf8();
-                }
-                continue;
-            }
-            if let Some(mq) = mquote {
-                if c == '\\' {
-                    k += 1;
-                    if k < n {
-                        k += char_len_at(line, k);
-                    }
-                } else if line[k..].starts_with(mq) {
-                    k += mq.len();
-                    mquote = None;
-                } else {
-                    k += c.len_utf8();
-                }
-                continue;
-            }
-            if let Some(q) = quote {
-                if c == '\\' {
-                    k += 1;
-                    if k < n {
-                        k += char_len_at(line, k);
-                    }
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                }
-                k += c.len_utf8();
-                continue;
-            }
-            if line[k..].starts_with("//") || (flavor == Flavor::Php && c == '#') {
-                break;
-            }
-            if line[k..].starts_with("/*") {
-                in_block = true;
-                k += 2;
-                continue;
-            }
-            if line[k..].starts_with("\"\"\"") {
-                mquote = Some("\"\"\"");
-                k += 3;
-                continue;
-            }
+        let chars = code_chars(line, &mut state, flavor);
+        for &c in &chars {
             match c {
-                '`' => mquote = Some("`"),
-                '"' => quote = Some('"'),
-                '\'' => {
-                    if flavor == Flavor::CharLit {
-                        k += CHAR_LITERAL.find(&line[k..]).map(|m| m.end()).unwrap_or(1);
-                        continue;
-                    }
-                    quote = Some('\'');
-                }
-                '{' => {
+                '(' => parens += 1,
+                ')' => parens = (parens - 1).max(0),
+                // Braces inside (...) belong to arguments (destructuring, struct{}
+                // types, callbacks); only top-level braces delimit the block.
+                '{' if parens == 0 => {
                     depth += 1;
                     opened = true;
                 }
-                '}' => {
+                '}' if parens == 0 => {
                     depth -= 1;
                     if opened && depth <= 0 {
                         return i;
@@ -381,12 +477,24 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
                 }
                 _ => {}
             }
-            k += c.len_utf8();
         }
+        let code: String = chars.iter().collect();
+        let code = code.trim_end_matches(crate::text::is_py_space);
         if !opened
             && line
                 .trim_end_matches(crate::text::is_py_space)
                 .ends_with(';')
+        {
+            return i;
+        }
+        if flavor == Flavor::Plain
+            && !opened
+            && parens == 0
+            && !code.is_empty()
+            && !JS_CONTINUES.iter().any(|s| code.ends_with(s))
+            && state.mquote.is_none()
+            && !state.in_block
+            && !next_code_line_continues(lines, i)
         {
             return i;
         }
@@ -396,6 +504,28 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
     } else {
         start
     }
+}
+
+/// Per line: does it *start* inside a /* */ comment or a multi-line `...` / """..."""
+/// string? Mirrors comment_mask() in map_workspace.py.
+pub fn comment_mask(lines: &[&str], flavor: Flavor) -> Vec<bool> {
+    let mut mask = Vec::with_capacity(lines.len());
+    let mut state = LexState::default();
+    for line in lines {
+        mask.push(state.in_block || state.mquote.is_some());
+        if flavor != Flavor::Ruby {
+            code_chars(line, &mut state, flavor);
+        }
+    }
+    mask
+}
+
+pub fn is_comment_line(text: &str, flavor: Flavor) -> bool {
+    let t = py_strip(text);
+    t.starts_with("//")
+        || t.starts_with("/*")
+        || t.starts_with('*')
+        || ((flavor == Flavor::Php || flavor == Flavor::Ruby) && t.starts_with('#'))
 }
 
 /// `text [La-b]`, never running into the next declaration at the same or a shallower indent.
@@ -411,7 +541,9 @@ pub fn with_ranges(lines: &[&str], found: &[(usize, String)], flavor: Flavor) ->
                 break;
             }
         }
-        while end > start && py_strip(lines[end]).is_empty() {
+        while end > start
+            && (py_strip(lines[end]).is_empty() || is_comment_line(lines[end], flavor))
+        {
             end -= 1;
         }
         let end = end.max(start);

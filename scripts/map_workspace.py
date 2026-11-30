@@ -107,6 +107,20 @@ JS_PATTERNS = [
     re.compile(r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)"),
 ]
 JS_KINDS = ["export default", "function", "class", "interface", "type", "enum", "export const"]
+# `const name = (args) =>` / `const name = async x =>` (optionally exported / typed).
+JS_ARROW = re.compile(
+    r"^\s*(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?"
+    r"(\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+?)?\s*=>"
+)
+# Indented `name(args) {` (class/object methods), incl. get/set/static/async/TS modifiers.
+JS_METHOD = re.compile(
+    r"^\s+(?:(?:public|private|protected|static|readonly|async|override|abstract|declare)\s+)*"
+    r"(?:(get|set)\s+)?\*?\s*(#?[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*(\([^)]*\)?)\s*(?::\s*[^{;]*)?(?:\{\s*\}?)?\s*$"
+)
+JS_NOT_METHOD = {
+    "if", "for", "while", "switch", "catch", "function", "return", "else", "do", "try", "with",
+    "typeof", "new", "await", "delete", "void", "yield", "throw", "case", "import", "super",
+}
 JS_IMPORT_RE = re.compile(
     r"""(?:^|[^\w$.])(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"\n]+)['"]"""
     r"""|(?:^|[^\w$.])import\s*['"]([^'"\n]+)['"]"""
@@ -596,12 +610,109 @@ def _indent(line):
     return len(line) - len(line.lstrip())
 
 
+_JS_REGEX_LITERAL = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/[A-Za-z]*")
+_REGEX_AFTER = set("(,=:[!&|?{};+-*%~^")  # not < > : JSX closing tags `</li>` are not regexes
+_REGEX_KEYWORDS = ("return", "typeof", "case", "delete", "void", "throw", "in", "of", "yield", "await", "else")
+# A line ending in one of these continues the expression on the next line (no-semicolon JS).
+_JS_CONTINUES = ("=>", "(", "[", "{", ",", "+", "-", "*", "/", "%", "&&", "||", "??", "?", ":", "=", ".", "`", "\\")
+_JS_CONTINUATION_START = (".", "?", ":", "&&", "||", "??", "+", "-", "*", "/", "%", ",", "{", "(", "[", ")", "]",
+                          "`", "=>", "=")
+
+
+class LexState:
+    """Cross-line lexer state: inside a /* */ comment, or a multi-line `...` / \"\"\" string."""
+
+    __slots__ = ("in_block", "mquote")
+
+    def __init__(self):
+        self.in_block = False
+        self.mquote = None
+
+
+def code_chars(line, state, lang):
+    """Characters of `line` that are code: outside strings, char literals, regex literals
+    (JS) and comments. Updates `state` for multi-line comments/strings. One lexer for
+    block_end() and comment_mask() keeps them consistent (mirrored in core/src/langs.rs)."""
+    out = []
+    k, n, quote = 0, len(line), None
+    prev = ""  # previous code character on this line (regex-vs-division decision)
+    while k < n:
+        c = line[k]
+        if state.in_block:
+            if line.startswith("*/", k):
+                state.in_block = False
+                k += 2
+            else:
+                k += 1
+            continue
+        if state.mquote:
+            if c == "\\":
+                k += 2
+            elif line.startswith(state.mquote, k):
+                k += len(state.mquote)
+                state.mquote = None
+            else:
+                k += 1
+            continue
+        if quote:
+            if c == "\\":
+                k += 2
+                continue
+            if c == quote:
+                quote = None
+            k += 1
+            continue
+        if line.startswith("//", k) or (lang == "php" and c == "#"):
+            break
+        if line.startswith("/*", k):
+            state.in_block = True
+            k += 2
+            continue
+        if line.startswith('"""', k):
+            state.mquote = '"""'
+            k += 3
+            continue
+        if c == "`":
+            state.mquote = "`"
+            k += 1
+            continue
+        if c == '"':
+            quote = '"'
+            k += 1
+            continue
+        if c == "'":
+            if lang in CHAR_LITERAL_LANGS:
+                m = _CHAR_LITERAL.match(line, k)
+                k += m.end() - k if m else 1  # char literal, or a Rust lifetime 'a
+                continue
+            quote = "'"
+            k += 1
+            continue
+        if c == "/" and lang == "js":
+            before = line[:k].rstrip()
+            if (prev == "" or prev in _REGEX_AFTER
+                    or any(before.endswith(w) and not (len(before) > len(w) and (before[-len(w) - 1].isalnum()
+                                                                                 or before[-len(w) - 1] in "_$"))
+                           for w in _REGEX_KEYWORDS)):
+                m = _JS_REGEX_LITERAL.match(line, k)
+                if m:
+                    k = m.end()
+                    prev = "/"
+                    continue
+        out.append(c)
+        if not c.isspace():
+            prev = c
+        k += 1
+    return out
+
+
 def block_end(lines, start, lang):
     """0-based index of the last line of the block that starts at `start`.
 
-    Brace languages: matching '}' (strings, char literals, comments and multi-line
-    `...` / \"\"\"...\"\"\" strings skipped). Ruby: the `end` at the same indentation.
-    A declaration ending in ';' before any '{' is a one-line block.
+    Brace languages: the matching top-level '}' (braces inside (...) are arguments);
+    strings, char literals, JS regex literals, comments and multi-line strings are
+    skipped. Ruby: the `end` at the same indentation. A declaration ending in ';'
+    before any '{' is a one-line block; in JS a complete one-line expression is too.
     """
     if lang == "rb":
         ind = _indent(lines[start])
@@ -612,75 +723,62 @@ def block_end(lines, start, lang):
         return start
     depth = 0
     opened = False
-    in_block = False
-    mquote = None
+    parens = 0
+    state = LexState()
     for i in range(start, len(lines)):
-        line = lines[i]
-        k = 0
-        n = len(line)
-        quote = None
-        while k < n:
-            c = line[k]
-            if in_block:
-                if line.startswith("*/", k):
-                    in_block = False
-                    k += 2
-                else:
-                    k += 1
-                continue
-            if mquote:
-                if c == "\\":
-                    k += 2
-                elif line.startswith(mquote, k):
-                    k += len(mquote)
-                    mquote = None
-                else:
-                    k += 1
-                continue
-            if quote:
-                if c == "\\":
-                    k += 2
-                    continue
-                if c == quote:
-                    quote = None
-                k += 1
-                continue
-            if line.startswith("//", k) or (lang == "php" and c == "#"):
-                break
-            if line.startswith("/*", k):
-                in_block = True
-                k += 2
-                continue
-            if line.startswith('"""', k):
-                mquote = '"""'
-                k += 3
-                continue
-            if c == "`":
-                mquote = "`"
-            elif c == '"':
-                quote = '"'
-            elif c == "'":
-                if lang in CHAR_LITERAL_LANGS:
-                    m = _CHAR_LITERAL.match(line, k)
-                    k += m.end() - k if m else 1  # char literal, or a Rust lifetime 'a
-                    continue
-                quote = "'"
-            elif c == "{":
+        chars = code_chars(lines[i], state, lang)
+        for c in chars:
+            if c == "(":
+                parens += 1
+            elif c == ")":
+                parens = max(0, parens - 1)
+            elif c == "{" and not parens:
                 depth += 1
                 opened = True
-            elif c == "}":
+            elif c == "}" and not parens:
                 depth -= 1
                 if opened and depth <= 0:
                     return i
-            k += 1
-        if not opened and line.rstrip().endswith(";"):
+        code = "".join(chars).rstrip()
+        if not opened and lines[i].rstrip().endswith(";"):
+            return i
+        if (lang == "js" and not opened and not parens and code
+                and not code.endswith(_JS_CONTINUES) and not state.mquote and not state.in_block
+                and not _next_code_line_continues(lines, i)):
             return i
     return len(lines) - 1 if opened else start
 
 
+def _next_code_line_continues(lines, i):
+    for j in range(i + 1, len(lines)):
+        text = lines[j].strip()
+        if text and not text.startswith("//"):
+            return text.startswith(_JS_CONTINUATION_START)
+    return False
+
+
+def comment_mask(lines, lang):
+    """For each line: True when it *starts* inside a /* */ comment or a multi-line
+    `...` / \"\"\"...\"\"\" string. Such lines are documentation or data (e.g. Javadoc
+    code samples), never real declarations."""
+    mask = []
+    state = LexState()
+    for line in lines:
+        mask.append(state.in_block or state.mquote is not None)
+        if lang != "rb":
+            code_chars(line, state, lang)
+    return mask
+
+
+def _is_comment_line(text, lang):
+    t = text.strip()
+    return t.startswith(("//", "/*", "*", "*/")) or (lang in ("php", "rb") and t.startswith("#"))
+
+
 def _with_ranges(lines, found, lang):
     """found: [(0-based line, text)] -> 'text [La-b]'; a block never runs into the next
-    declaration at the same or a shallower indentation (guards unbalanced braces)."""
+    declaration at the same or a shallower indentation (guards unbalanced braces), and
+    trailing blank/comment lines (usually the next declaration's docs) are trimmed."""
     out = []
     for idx, (start, text) in enumerate(found):
         end = block_end(lines, start, lang)
@@ -689,18 +787,70 @@ def _with_ranges(lines, found, lang):
             if nxt > start and _indent(lines[nxt]) <= ind:
                 end = min(end, nxt - 1)
                 break
-        while end > start and not lines[end].strip():
+        while end > start and (not lines[end].strip() or _is_comment_line(lines[end], lang)):
             end -= 1
         end = max(end, start)
         out.append(f"{text} [L{start + 1}]" if end == start else f"{text} [L{start + 1}-{end + 1}]")
     return out
 
 
+JS_CLASS_HEAD = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b")
+
+
+def _in_class_body(classes, i, indent):
+    return any(start < i <= end and member == indent for start, end, member in classes)
+
+
+def _after_statement(lines, i, in_comment):
+    """True when line i starts a statement: the previous code line ends a block or
+    statement (`{`, `}`, `;`), is a decorator, or closes a comment."""
+    j = i - 1
+    while j >= 0 and (not lines[j].strip() or in_comment[j] or lines[j].strip().startswith("//")):
+        j -= 1
+    if j < 0:
+        return True
+    prev = lines[j].strip()
+    return prev.endswith(("{", "}", ";", "*/")) or prev.startswith("@")
+
+
 def extract_regex(text, lang):
     lines = split_lines(text)
+    in_comment = comment_mask(lines, lang)
     found = []
+    classes = []  # JS: (start, end, member indentation) of every class seen so far
     for i, line in enumerate(lines):
+        if in_comment[i]:
+            continue
         if lang == "js":
+            if JS_CLASS_HEAD.match(line):
+                end = block_end(lines, i, lang)
+                member = next((_indent(lines[j]) for j in range(i + 1, end + 1)
+                               if lines[j].strip() and not in_comment[j]
+                               and not _is_comment_line(lines[j], lang)), None)
+                classes.append((i, end, member))
+            arrow = JS_ARROW.match(line)
+            if arrow:
+                params = arrow.group(3)
+                params = params if params.startswith("(") else f"({params})"
+                params = re.sub(r"\s+", " ", params)
+                label = f"{'export ' if arrow.group(1) else ''}const {arrow.group(2)}{params}"
+                found.append((i, ("  ." + label) if _indent(line) else label))
+                continue
+            method = JS_METHOD.match(line)
+            if method and method.group(2) not in JS_NOT_METHOD:
+                sig = method.group(3)
+                closed = sig.endswith(")")
+                tail = line.rstrip()
+                # `name(args) {` is unambiguous in JS. A header whose parameters continue on
+                # the next lines must sit at a class's member indentation, right after a
+                # statement boundary: `fetch(url, {` / `Boolean(` in a body are calls.
+                if (closed and tail.endswith(("{", "{}"))) or (
+                        not closed and _in_class_body(classes, i, _indent(line))
+                        and _after_statement(lines, i, in_comment)):
+                    sig = re.sub(r"\s+", " ", sig)
+                    accessor = f"{method.group(1)} " if method.group(1) else ""
+                    found.append((i, f"  .{accessor}{method.group(2)}{sig}"))
+                    continue
             for kind, pattern in zip(JS_KINDS, JS_PATTERNS):
                 m = pattern.match(line)
                 if m:
@@ -2161,9 +2311,9 @@ def build_query_report(root, depth, max_chars, query, top, engine="auto"):
 _DECL_NAME = re.compile(
     r"(?:^|\s)(?:async def|def|class|function|interface|type|enum|struct|trait|impl|fn|fun|module|"
     r"namespace|record(?: struct| class)?|protocol|extension|actor|object|@interface|export const|"
-    r"export default|func(?: \([^)]*\))?)\s+([A-Za-z_$][\w$.?!=]*)"
+    r"export default|const|let|var|get|set|func(?: \([^)]*\))?)\s+([A-Za-z_$#][\w$.?!=]*)"
 )
-_BARE_NAME = re.compile(r"^([A-Za-z_$][\w$]*)\(")
+_BARE_NAME = re.compile(r"^(#?[A-Za-z_$][\w$]*)\(")
 _RANGE = re.compile(r" \[L(\d+)(?:-(\d+))?\]")
 
 

@@ -64,8 +64,22 @@ EXPECTED = {
     "web.ts": [
         "export interface Order [L3-5]",
         "export function loadOrder(id: number) [L7-12]",
-        "export const handler [L14-17]",
+        "export const handler(req: Request) [L14-17]",
         "export class OrderService [L19-21]",
+        "  .constructor(private repo: Repo) [L20]",
+    ],
+    "service.tsx": [
+        "export class OrderService [L3-29]",
+        "  .constructor(private repo: Repo) [L6]",
+        "  .save(order: Order, opts?: SaveOptions) [L8-13]",
+        "  .get size() [L15-17]",
+        "  .fromJson(json: string) [L19-21]",
+        "  .#secret( [L23-28]",
+        "export const handler(req: Request) [L31-33]",
+        "const double(x) [L35]",
+        "export function OrderList({ orders }: Props) [L37-53]",
+        "  .const handleSubmit(e: FormEvent) [L39-42]",
+        "  .fetchAll() [L56-58]",
     ],
 }
 
@@ -108,6 +122,70 @@ class TestLanguageSkeletons(LangCase):
         self.write("A.java", src)
         syms = m.analyze(self.root / "A.java", "A.java")["symbols"]
         self.assertEqual(syms, ["class A [L1-8]", "  .run() [L2-7]"])
+
+    def test_js_lookalikes_are_not_methods(self):
+        src = ("function App() {\n  useEffect(() => {\n    load()\n  }, [])\n  describe('x', () => {\n"
+               "    it('works', async () => {})\n  })\n  if (ok) {\n    run()\n  }\n  app.get('/x', (req, res) => {\n"
+               "  })\n  for (const x of xs) {\n  }\n}\n")
+        self.write("a.js", src)
+        self.assertEqual(m.analyze(self.root / "a.js", "a.js")["symbols"], ["function App() [L1-15]"])
+
+    def test_braces_inside_parentheses_do_not_end_blocks(self):
+        self.write("c.jsx", "export function Card({ title, body }) {\n  return (\n    <div>{title}</div>\n  )\n}\n"
+                            "export const Row = ({ a }) => (\n  <tr>{a}</tr>\n);\n")
+        self.write("s.go", "package s\nfunc Use(x struct{ a int }) int {\n\treturn x.a\n}\n")
+        self.assertEqual(m.analyze(self.root / "c.jsx", "c.jsx")["symbols"],
+                         ["export function Card({ title, body }) [L1-5]", "export const Row({ a }) [L6-8]"])
+        self.assertEqual(m.analyze(self.root / "s.go", "s.go")["symbols"], ["func Use(x struct{ a int }) [L2-4]"])
+
+    def test_code_samples_in_comments_are_not_declarations(self):
+        src = ("/**\n * Example:\n * <pre>{@code\nstatic class Fake extends Base {\n  void fake() { }\n}\n"
+               " * }</pre>\n */\npublic class Real {\n    void work() {\n    }\n}\n"
+               "const s = `\nfunction notReal() {}\n`\n")
+        self.write("R.java", src)
+        syms = m.analyze(self.root / "R.java", "R.java")["symbols"]
+        self.assertEqual(syms, ["class Real [L9-12]", "  .work() [L10-11]"])
+        self.write("t.ts", "/*\nexport function fake() {}\n*/\nconst s = `\nexport function alsoFake() {}\n`\n"
+                           "export function real() {}\n")
+        self.assertEqual(m.analyze(self.root / "t.ts", "t.ts")["symbols"], ["export function real() [L7]"])
+
+    def test_js_regex_literals_do_not_break_ranges(self):
+        src = ("class Pack {\n  run (args) {\n    out(name.replace(/^@/, '').replace(/\\//, '-'))\n"
+               "    return /[{}]/.test(s) && a / b / c\n  }\n}\n\nmodule.exports = Pack\n")
+        self.write("pack.js", src)
+        self.assertEqual(m.analyze(self.root / "pack.js", "pack.js")["symbols"],
+                         ["class Pack [L1-6]", "  .run(args) [L2-5]"])
+
+    def test_jsx_closing_tags_are_not_regexes(self):
+        src = ("export function List({ items }) {\n  return <ul>{items.map(i => <li key={i}>{i}</li>)}</ul>\n}\n"
+               "export function Next() {\n  return null\n}\n")
+        self.write("list.jsx", src)
+        self.assertEqual(m.analyze(self.root / "list.jsx", "list.jsx")["symbols"],
+                         ["export function List({ items }) [L1-3]", "export function Next() [L4-6]"])
+
+    def test_no_semicolon_one_line_arrows_and_trailing_comments(self):
+        src = ("const a = x => x * 2\n// helper for b\nconst b = (x) =>\n  x + 1\n\n"
+               "// docs for c\nconst c = () => {\n  return 1\n}\n")
+        self.write("n.js", src)
+        self.assertEqual(m.analyze(self.root / "n.js", "n.js")["symbols"],
+                         ["const a(x) [L1]", "const b(x) [L3-4]", "const c() [L7-9]"])
+
+    def test_multiline_headers_only_inside_class_bodies(self):
+        src = ("class Shop {\n  constructor ({\n    items,\n  }) {\n    this.items = items\n  }\n\n"
+               "  load () {\n    fetch(url, {\n      method: 'GET',\n    })\n    Boolean(\n      x\n    )\n  }\n}\n\n"
+               "function outside () {\n  render({\n    a: 1,\n  })\n}\n")
+        self.write("shop.js", src)
+        self.assertEqual(m.analyze(self.root / "shop.js", "shop.js")["symbols"],
+                         ["class Shop [L1-16]", "  .constructor({ [L2-6]", "  .load() [L8-15]",
+                          "function outside() [L18-22]"])
+
+    def test_java_lambdas_with_statements_keep_full_range(self):
+        src = ("class S {\n    public IntStream chars() {\n        return StreamSupport.intStream(\n"
+               "            () -> {\n                int x = 1;\n                return x;\n            },\n"
+               "            0,\n            false);\n    }\n\n    void next() {\n    }\n}\n")
+        self.write("S.java", src)
+        self.assertEqual(m.analyze(self.root / "S.java", "S.java")["symbols"],
+                         ["class S [L1-14]", "  .chars() [L2-10]", "  .next() [L12-13]"])
 
     def test_unbalanced_braces_never_swallow_the_next_declaration(self):
         self.write("b.ts", "export function broken() {\n  const s = '\nexport function next() {\n  return 1\n}\n")

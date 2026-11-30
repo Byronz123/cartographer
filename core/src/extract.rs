@@ -43,6 +43,48 @@ static JS_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
+static JS_ARROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?",
+        r"(\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+?)?\s*=>"
+    ))
+    .expect("js arrow")
+});
+static JS_METHOD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s+(?:(?:public|private|protected|static|readonly|async|override|abstract|declare)\s+)*",
+        r"(?:(get|set)\s+)?\*?\s*(#?[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*(\([^)]*\)?)\s*(?::\s*[^{;]*)?(?:\{\s*\}?)?\s*$"
+    ))
+    .expect("js method")
+});
+const JS_NOT_METHOD: &[&str] = &[
+    "if", "for", "while", "switch", "catch", "function", "return", "else", "do", "try", "with",
+    "typeof", "new", "await", "delete", "void", "yield", "throw", "case", "import", "super",
+];
+static WS_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+static JS_CLASS_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b").unwrap()
+});
+
+/// Line i starts a statement: the previous code line ends with `{`, `}`, `;`, `*/`
+/// or is a decorator. Mirrors _after_statement() in map_workspace.py.
+fn after_statement(lines: &[&str], i: usize, in_comment: &[bool]) -> bool {
+    let mut j = i;
+    while j > 0 {
+        j -= 1;
+        let t = py_strip(lines[j]);
+        if t.is_empty() || in_comment[j] || t.starts_with("//") {
+            continue;
+        }
+        return t.ends_with('{')
+            || t.ends_with('}')
+            || t.ends_with(';')
+            || t.ends_with("*/")
+            || t.starts_with('@');
+    }
+    true
+}
+
 static JS_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r#"(?m)(?:^|[^\w$.])(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"\n]+)['"]"#,
@@ -122,10 +164,83 @@ fn group<'a>(c: &regex::Captures<'a>, i: usize) -> &'a str {
 
 pub fn extract_regex(text: &str, lang: Lang) -> Vec<String> {
     let lines = split_lines(text);
+    let flavor = match lang {
+        Lang::Js => crate::langs::Flavor::Plain,
+        Lang::Go | Lang::Rs => crate::langs::Flavor::CharLit,
+        Lang::Other(l2) => crate::langs::flavor_of2(l2),
+    };
+    let in_comment = crate::langs::comment_mask(&lines, flavor);
     let mut found: Vec<(usize, String)> = Vec::new();
+    // JS: (start, end, member indentation) of every class seen so far.
+    let mut classes: Vec<(usize, usize, Option<usize>)> = Vec::new();
     for (idx, line) in lines.iter().copied().enumerate() {
+        if in_comment[idx] {
+            continue;
+        }
         match lang {
             Lang::Js => {
+                if JS_CLASS_HEAD.is_match(line) {
+                    let end = crate::langs::block_end(&lines, idx, flavor);
+                    let member = (idx + 1..=end)
+                        .find(|&j| {
+                            !py_strip(lines[j]).is_empty()
+                                && !in_comment[j]
+                                && !crate::langs::is_comment_line(lines[j], flavor)
+                        })
+                        .map(|j| crate::langs::indent_of(lines[j]));
+                    classes.push((idx, end, member));
+                }
+                if let Some(a) = JS_ARROW.captures(line) {
+                    let params = group(&a, 3);
+                    let params = if params.starts_with('(') {
+                        params.to_string()
+                    } else {
+                        format!("({params})")
+                    };
+                    let params = WS_RUN.replace_all(&params, " ");
+                    let export = if group(&a, 1).is_empty() {
+                        ""
+                    } else {
+                        "export "
+                    };
+                    let label = format!("{export}const {}{params}", group(&a, 2));
+                    let indented = crate::langs::indent_of(line) > 0;
+                    found.push((
+                        idx,
+                        if indented {
+                            format!("  .{label}")
+                        } else {
+                            label
+                        },
+                    ));
+                    continue;
+                }
+                if let Some(mm) = JS_METHOD.captures(line) {
+                    let name = group(&mm, 2);
+                    let sig = group(&mm, 3);
+                    let trimmed = line.trim_end_matches(crate::text::is_py_space);
+                    let closed = sig.ends_with(')');
+                    let ind = crate::langs::indent_of(line);
+                    let in_class_body = classes
+                        .iter()
+                        .any(|&(s, e, m)| s < idx && idx <= e && m == Some(ind));
+                    if !JS_NOT_METHOD.contains(&name)
+                        && ((closed && (trimmed.ends_with('{') || trimmed.ends_with("{}")))
+                            || (!closed
+                                && in_class_body
+                                && after_statement(&lines, idx, &in_comment)))
+                    {
+                        let sig = WS_RUN.replace_all(sig, " ");
+                        let accessor = group(&mm, 1);
+                        let accessor = if accessor.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{accessor} ")
+                        };
+                        found.push((idx, format!("  .{accessor}{name}{sig}")));
+                        continue;
+                    }
+                }
                 for (kind, re) in JS_PATTERNS.iter() {
                     if let Some(c) = re.captures(line) {
                         let name = group(&c, 1);
@@ -179,11 +294,6 @@ pub fn extract_regex(text: &str, lang: Lang) -> Vec<String> {
             }
         }
     }
-    let flavor = match lang {
-        Lang::Js => crate::langs::Flavor::Plain,
-        Lang::Go | Lang::Rs => crate::langs::Flavor::CharLit,
-        Lang::Other(l2) => crate::langs::flavor_of2(l2),
-    };
     crate::langs::with_ranges(&lines, &found, flavor)
 }
 
