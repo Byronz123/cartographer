@@ -22,6 +22,12 @@ class TestMapRegressions(TempProject):
         self.assertIn("# Heading [L1]", out)
         self.assertNotIn("syntax error", out)
 
+    def test_whitespace_only_docstring(self):
+        self.write("ws.py", '"""\n   \n"""\ndef f():\n    """ """\n    return 1\n')
+        code, out, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn("def f() [L4-6]", out)
+
     def test_syntax_warnings_do_not_leak_to_stderr(self):
         self.write("warn.py", 'x = "\\d"\ndef f(): pass\n')
         code, out, err = self.scan()

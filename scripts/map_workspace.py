@@ -456,7 +456,10 @@ def _first_doc_line(node):
     doc = ast.get_docstring(node)
     if not doc:
         return ""
-    line = doc.strip().splitlines()[0].strip()
+    lines = doc.strip().splitlines()
+    if not lines:  # whitespace-only docstring
+        return ""
+    line = lines[0].strip()
     return " — " + (line[:80] + "…" if len(line) > 80 else line)
 
 
