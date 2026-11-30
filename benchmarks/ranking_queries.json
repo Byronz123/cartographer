@@ -1,0 +1,656 @@
+{
+ "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = the running Python's Lib folder without site-packages; 'repo' = this repository. Queries with kind=concept describe the task without naming the module.",
+ "queries": [
+  {
+   "corpus": "stdlib",
+   "query": "decode json object hook",
+   "expect": [
+    "json/decoder.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "json encoder indent separators",
+   "expect": [
+    "json/encoder.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "fix bug where json decoder fails on nested objects",
+   "expect": [
+    "json/decoder.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "http cookie expires date parsing",
+   "expect": [
+    "http/cookiejar.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "http client send request headers connection",
+   "expect": [
+    "http/client.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "http server request handler do_GET",
+   "expect": [
+    "http/server.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "email header folding encoded words",
+   "expect": [
+    "email/_header_value_parser.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "parse email message from bytes",
+   "expect": [
+    "email/parser.py",
+    "email/feedparser.py",
+    "email/__init__.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "base64 encode decode urlsafe",
+   "expect": [
+    "base64.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "argparse add argument help formatter",
+   "expect": [
+    "argparse.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "csv dictreader fieldnames",
+   "expect": [
+    "csv.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "logging rotating file handler maxBytes",
+   "expect": [
+    "logging/handlers.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "logging basicConfig format level",
+   "expect": [
+    "logging/__init__.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "pathlib glob relative_to",
+   "expect": [
+    "pathlib.py",
+    "pathlib/__init__.py",
+    "pathlib/_local.py",
+    "pathlib/_abc.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "shutil copytree rmtree",
+   "expect": [
+    "shutil.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "subprocess popen communicate timeout",
+   "expect": [
+    "subprocess.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "tarfile extract members filter",
+   "expect": [
+    "tarfile.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "zipfile write compression level",
+   "expect": [
+    "zipfile.py",
+    "zipfile/__init__.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "urllib parse urlsplit quote",
+   "expect": [
+    "urllib/parse.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "urllib request urlopen opener handler",
+   "expect": [
+    "urllib/request.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "datetime timezone utc offset",
+   "expect": [
+    "datetime.py",
+    "_pydatetime.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "unittest mock patch side_effect",
+   "expect": [
+    "unittest/mock.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "unittest test loader discover",
+   "expect": [
+    "unittest/loader.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "asyncio event loop run_until_complete",
+   "expect": [
+    "asyncio/base_events.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "asyncio queue get put task_done",
+   "expect": [
+    "asyncio/queues.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "asyncio create_subprocess_exec",
+   "expect": [
+    "asyncio/subprocess.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "sqlite3 iterdump",
+   "expect": [
+    "sqlite3/dump.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "configparser read sections interpolation",
+   "expect": [
+    "configparser.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "string template substitute",
+   "expect": [
+    "string.py",
+    "string/__init__.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "textwrap dedent fill width",
+   "expect": [
+    "textwrap.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "difflib unified diff sequence matcher",
+   "expect": [
+    "difflib.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "heapq heappush nlargest",
+   "expect": [
+    "heapq.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "bisect insort",
+   "expect": [
+    "bisect.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "functools lru_cache partial",
+   "expect": [
+    "functools.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "collections ordereddict namedtuple",
+   "expect": [
+    "collections/__init__.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "dataclasses field asdict",
+   "expect": [
+    "dataclasses.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "enum flag auto",
+   "expect": [
+    "enum.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "inspect signature parameters",
+   "expect": [
+    "inspect.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "ast node visitor unparse",
+   "expect": [
+    "ast.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "tokenize generate tokens",
+   "expect": [
+    "tokenize.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "pickle dump load protocol",
+   "expect": [
+    "pickle.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "copy deepcopy memo",
+   "expect": [
+    "copy.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "random choice shuffle seed",
+   "expect": [
+    "random.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "statistics median stdev",
+   "expect": [
+    "statistics.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "fraction limit_denominator",
+   "expect": [
+    "fractions.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "decimal context rounding quantize",
+   "expect": [
+    "decimal.py",
+    "_pydecimal.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "socketserver threading tcp server",
+   "expect": [
+    "socketserver.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "smtplib send mail login starttls",
+   "expect": [
+    "smtplib.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "mimetypes guess type extension",
+   "expect": [
+    "mimetypes.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "gzip compress decompress",
+   "expect": [
+    "gzip.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "tempfile named temporary file mkdtemp",
+   "expect": [
+    "tempfile.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "glob recursive pattern",
+   "expect": [
+    "glob.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "fnmatch translate pattern",
+   "expect": [
+    "fnmatch.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "thread pool executor submit",
+   "expect": [
+    "concurrent/futures/thread.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "multiprocessing pool map async",
+   "expect": [
+    "multiprocessing/pool.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "xml element tree parse findall",
+   "expect": [
+    "xml/etree/ElementTree.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "html parser handle starttag",
+   "expect": [
+    "html/parser.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "wsgi simple server make_server",
+   "expect": [
+    "wsgiref/simple_server.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "pprint pretty print width",
+   "expect": [
+    "pprint.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "timeit repeat number",
+   "expect": [
+    "timeit.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "shlex split quote",
+   "expect": [
+    "shlex.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "uuid generate uuid4",
+   "expect": [
+    "uuid.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "ipaddress network hosts",
+   "expect": [
+    "ipaddress.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "hmac compare digest",
+   "expect": [
+    "hmac.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "secrets token_urlsafe",
+   "expect": [
+    "secrets.py"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "gitignore rules matching",
+   "expect": [
+    "scripts/map_workspace.py",
+    "core/src/walk.rs"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "surgical read symbol lookup",
+   "expect": [
+    "scripts/surgical_read.py"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "checkpoint telegraph archive steps",
+   "expect": [
+    "scripts/checkpoint_manager.py"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "install rust core checksum download",
+   "expect": [
+    "scripts/install_core.py"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "agent rules cursor windsurf copilot",
+   "expect": [
+    "scripts/install_agents.py"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "python signature scanner header",
+   "expect": [
+    "core/src/sig.rs",
+    "scripts/map_workspace.py"
+   ]
+  },
+  {
+   "corpus": "repo",
+   "query": "brace block end char literal",
+   "expect": [
+    "core/src/langs.rs",
+    "scripts/map_workspace.py"
+   ]
+  },
+  {
+   "corpus": "stdlib",
+   "query": "percent encoding of url components",
+   "expect": [
+    "urllib/parse.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "find longest matching subsequence similarity ratio",
+   "expect": [
+    "difflib.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "priority queue push pop smallest item",
+   "expect": [
+    "heapq.py",
+    "queue.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "parse command line options and flags",
+   "expect": [
+    "argparse.py",
+    "optparse.py",
+    "getopt.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "read ini style configuration file sections",
+   "expect": [
+    "configparser.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "recursive object duplication",
+   "expect": [
+    "copy.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "measure execution time of small code snippets",
+   "expect": [
+    "timeit.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "split shell command line respecting quotes",
+   "expect": [
+    "shlex.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "format nested data structures readably",
+   "expect": [
+    "pprint.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "wrap long paragraphs to a column width",
+   "expect": [
+    "textwrap.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "send email over smtp server",
+   "expect": [
+    "smtplib.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "convert binary data to ascii text encoding",
+   "expect": [
+    "base64.py",
+    "binascii.py",
+    "quopri.py",
+    "uu.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "temporary directory cleanup on exit",
+   "expect": [
+    "tempfile.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "match file names with shell wildcards",
+   "expect": [
+    "fnmatch.py",
+    "glob.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "rotate log files when they grow too large",
+   "expect": [
+    "logging/handlers.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "cookie jar for http client sessions",
+   "expect": [
+    "http/cookiejar.py"
+   ],
+   "kind": "concept"
+  }
+ ]
+}
