@@ -43,7 +43,10 @@ jobs:
           python scripts/surgical_read.py --file scripts/map_workspace.py --symbol GitIgnore.ignored
 
       - name: Smoke test - verify scripts
-        run: python scripts/checkpoint_manager.py --verify --no-git --files "scripts/map_workspace.py,scripts/checkpoint_manager.py,scripts/install_core.py,scripts/surgical_read.py,benchmarks/token_benchmark.py"
+        run: python scripts/checkpoint_manager.py --verify --no-git --files "scripts/map_workspace.py,scripts/checkpoint_manager.py,scripts/install_core.py,scripts/install_agents.py,scripts/surgical_read.py,benchmarks/token_benchmark.py"
+
+      - name: Smoke test - agent installer preview
+        run: python scripts/install_agents.py --project . --agents all --dry-run
 
   rust:
     name: Rust engine + parity / ${{ matrix.os }}

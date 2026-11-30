@@ -411,6 +411,71 @@ def project_checks(root):
     return [c for c in checks if "checkpoint_manager.py" not in c]
 
 
+SURGICAL_MIN_LINES = 120
+
+
+def _line_count(path):
+    try:
+        if path.stat().st_size > 8 * 1024 * 1024:
+            return 0
+        data = path.read_bytes()
+    except OSError:
+        return 0
+    return data.count(b"\n") + (0 if data.endswith(b"\n") or not data else 1)
+
+
+def compliance_report(root, targets, has_state):
+    """One-line summary of which Laws this task followed, plus concrete warnings.
+
+    Built from the local event log (see map_workspace.record_event). Returns [] when
+    logging is disabled, so the report never claims something it cannot know.
+    """
+    if not map_workspace.log_enabled():
+        return []
+    events = map_workspace.read_task_events(root)
+    maps = [e for e in events if e.get("k") == "map"]
+    reads = [e for e in events if e.get("k") == "read"]
+    impacts = [e for e in maps if e.get("mode") == "impact"]
+    memory = [e for e in events if e.get("k") == "checkpoint" and e.get("action") in ("init", "update")]
+    code = [t for t in targets if Path(t).suffix.lower() in VERIFY_CODE_EXTS]
+    read_files = {e.get("file") for e in reads}
+    big_unread = []
+    for t in code:
+        n = _line_count(Path(root) / t)
+        if n > SURGICAL_MIN_LINES and t not in read_files:
+            big_unread.append(f"{t} ({n:,} lines)")
+
+    parts, warnings = [], []
+    if maps:
+        modes = {}
+        for e in maps:
+            modes[e.get("mode", "map")] = modes.get(e.get("mode", "map"), 0) + 1
+        parts.append("✔ 1 survey (" + ", ".join(f"{k} ×{v}" for k, v in sorted(modes.items())) + ")")
+    else:
+        parts.append("✘ 1 survey")
+        warnings.append("no map_workspace call this task: next time start with `--query` or `--find`")
+    if big_unread:
+        parts.append("⚠ 2 surgical")
+        warnings.append("no surgical read recorded for: " + ", ".join(big_unread[:3])
+                        + (f" (+{len(big_unread) - 3})" if len(big_unread) > 3 else "")
+                        + "; files over 120 lines must be read with surgical_read.py")
+    elif reads:
+        parts.append(f"✔ 2 surgical ({len(reads)} read{'s' if len(reads) != 1 else ''})")
+    else:
+        parts.append("– 2 surgical (no large file read)")
+    parts.append(f"✔ impact ({len(impacts)})" if impacts else "– impact (only for signature/export/name changes)")
+    if has_state or memory:
+        parts.append("✔ 3 memory")
+    elif len(code) >= LAW3_FILE_THRESHOLD:
+        parts.append("✘ 3 memory")
+        warnings.append(f"{len(code)} code files changed without {STATE_FILE}: "
+                        "for long or resumable work use --init / --update")
+    else:
+        parts.append("– 3 memory (small task)")
+    parts.append("✔ 4 verify")
+    return ["Laws this task: " + " · ".join(parts)] + [f"  ⚠ {w}" for w in warnings]
+
+
 def verify_file(path):
     """Return (status, message). status in {'ok', 'fail', 'skip'}."""
     if not path.exists():
@@ -506,18 +571,26 @@ def cmd_verify(root, extra_files, use_git=True):
         tag = " [git]" if sources[t] == "git" else ""
         out(f"  {icons[status]} {t}{tag}: {msg}")
     out(f"\nResult: {counts['ok']} ok, {counts['fail']} failed, {counts['skip']} skipped")
+    log_root = map_workspace.project_root(root_path, fallback=root_path)
     if counts["fail"]:
         out("✘ Verification FAILED. Fix the first error above first (root cause), then re-run.")
+        map_workspace.record_event(log_root, "verify_failed", failed=counts["fail"])
         return 1
     out("✔ Verification passed.")
     checks = project_checks(root_path)
     if checks:
         out("Next: run the project checks too → " + "; ".join(f"`{c}`" for c in checks))
     has_state = path is not None and path.is_file()
-    code_changed = [t for t in targets if Path(t).suffix.lower() in VERIFY_CODE_EXTS]
-    if not has_state and len(code_changed) >= LAW3_FILE_THRESHOLD:
-        out(f"Note: {len(code_changed)} code files changed without {STATE_FILE}. "
-            "For long or resumable work, record progress (Law 3: --init / --update).")
+    report = compliance_report(log_root, targets, has_state)
+    if report:
+        for line in report:
+            out(line)
+    else:
+        code_changed = [t for t in targets if Path(t).suffix.lower() in VERIFY_CODE_EXTS]
+        if not has_state and len(code_changed) >= LAW3_FILE_THRESHOLD:
+            out(f"Note: {len(code_changed)} code files changed without {STATE_FILE}. "
+                "For long or resumable work, record progress (Law 3: --init / --update).")
+    map_workspace.record_event(log_root, "verify_passed")  # task boundary for the report
     if has_state:
         out(f"\nAsk the user: keep {STATE_FILE} for future sessions, or delete it (--clean)?")
     return 0
@@ -573,6 +646,10 @@ def main(argv=None):
 
     for name in ("init", "done", "next", "active", "note"):
         setattr(args, name, one_line(getattr(args, name)))
+    log_root = map_workspace.project_root(root, fallback=root)
+    for action in ("init", "update", "status", "clean"):
+        if (args.init is not None) if action == "init" else getattr(args, action):
+            map_workspace.record_event(log_root, "checkpoint", action=action)
     if args.init is not None:
         if not args.init:
             out("error: objective must not be empty")

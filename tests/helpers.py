@@ -14,6 +14,7 @@ import os
 # Tests must never read or write the user's real scan cache. Cache tests opt in
 # explicitly with a temporary CARTOGRAPHER_CACHE_DIR.
 os.environ["CARTOGRAPHER_NO_CACHE"] = "1"
+os.environ["CARTOGRAPHER_NO_LOG"] = "1"  # same for the task event log
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPTS) not in sys.path:

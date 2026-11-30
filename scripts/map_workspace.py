@@ -27,7 +27,7 @@ from pathlib import Path
 
 BOM = chr(0xFEFF)  # UTF-8 byte order mark, stripped like CPython does
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 SCHEMA_VERSION = 1  # JSON contract shared with the optional Rust engine (core/)
 CORE_NAME = "cartographer-core"
 CORE_TIMEOUT = 300
@@ -1368,6 +1368,86 @@ def save_cache(root, infos, sigs, started_ns, previous=None):
 
 
 # --------------------------------------------------------------------------- #
+# Task event log (compliance report in `checkpoint_manager.py --verify`)
+# --------------------------------------------------------------------------- #
+# One JSON line per Cartographer command, stored in the user cache folder (never in
+# the project). Only command kinds, relative paths, line numbers and timestamps are
+# recorded - never file contents. A "task" is everything since the last passed
+# --verify, at most LOG_MAX_AGE_S old. Logging is best-effort and can never make a
+# command fail.
+LOG_MAX_AGE_S = 12 * 3600
+LOG_MAX_BYTES = 256 * 1024
+LOG_KEEP_LINES = 300
+
+
+def log_enabled():
+    return os.environ.get("CARTOGRAPHER_NO_LOG", "") in ("", "0")
+
+
+def project_root(start, fallback=None):
+    """Nearest ancestor of `start` that contains `.git`; else `fallback` (or start)."""
+    try:
+        p = Path(start).resolve()
+    except OSError:
+        return Path(fallback or start)
+    base = p if p.is_dir() else p.parent
+    for cand in [base] + list(base.parents):
+        if (cand / ".git").exists():
+            return cand
+    return Path(fallback).resolve() if fallback else base
+
+
+def _log_file(root):
+    key = hashlib.sha256(os.path.normcase(str(Path(root).resolve())).encode("utf-8")).hexdigest()[:24]
+    return cache_dir() / "sessions" / f"{key}.jsonl"
+
+
+def record_event(root, kind, **fields):
+    """Append one event for the project at `root`. Never raises."""
+    if not log_enabled():
+        return
+    try:
+        path = _log_file(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"t": round(time.time(), 3), "k": kind}
+        entry.update({k: v for k, v in fields.items() if v is not None})
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+        if path.stat().st_size > LOG_MAX_BYTES:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_KEEP_LINES:]
+            fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            os.replace(tmp, path)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def read_task_events(root):
+    """Events of the current task: after the last passed --verify, newer than LOG_MAX_AGE_S."""
+    if not log_enabled():
+        return []
+    try:
+        raw = _log_file(root).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    cutoff = time.time() - LOG_MAX_AGE_S
+    events = []
+    for line in raw:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or not isinstance(e.get("t"), (int, float)) or e["t"] < cutoff:
+            continue
+        if e.get("k") == "verify_passed":
+            events = []  # task boundary
+            continue
+        events.append(e)
+    return events
+
+
+# --------------------------------------------------------------------------- #
 # Optional Rust engine (cartographer-core)
 # --------------------------------------------------------------------------- #
 class CoreError(Exception):
@@ -2275,6 +2355,9 @@ def main(argv=None):
     except UnicodeEncodeError:
         enc = sys.stdout.encoding or "ascii"
         sys.stdout.write((report + "\n").encode(enc, errors="replace").decode(enc))
+    mode = ("json" if args.json else "find" if args.find is not None else "query" if args.query is not None
+            else "changed" if args.changed is not None else "impact" if args.impact is not None else "map")
+    record_event(project_root(root), "map", mode=mode)
     return 0
 
 

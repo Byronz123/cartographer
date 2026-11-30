@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.0 — Self-check and every-agent release
+
+- **`Laws this task` line in `--verify`.** It reports, for example, `✔ 1 survey (query ×1) · ✔ 2 surgical (3 reads) · – impact · – 3 memory (small task) · ✔ 4 verify`, with concrete warnings such as "no surgical read recorded for: index.html (1,950 lines)".
+  - **Source:** a local per-project event log written by all three tools. Only command kinds, relative paths, line numbers and timestamps are logged; never contents or absolute paths.
+  - **Location:** the user cache folder, never the project. Disable it with `CARTOGRAPHER_NO_LOG=1`.
+  - **Task scope:** everything since the last passed `--verify` (at most 12 h); failed verifies don't reset it.
+  - **Robustness:** a missing, corrupt or unwritable log never breaks a command. The log rotates at 256 KB.
+- **`install_agents.py`.** One command writes the Cartographer rules for Codex/Cursor/Copilot/Aider/Zed (`AGENTS.md`), Claude Code (`CLAUDE.md`), Cursor (`.mdc`), Windsurf, GitHub Copilot, Gemini CLI and Cline.
+  - **Defaults:** `AGENTS.md` plus only the agents a project already uses; `--agents all` writes every one.
+  - **Preview and undo:** `--dry-run` previews; `--remove` restores files byte for byte, keeping BOM and CRLF.
+  - **Safety:** only a marked block is touched in shared files, and foreign rule files need `--force`.
+  - **All or nothing:** every file is planned before anything is written, so one problem means nothing changes.
+  - **Paths:** relative when the skill lives inside the project, and the output says when they are machine-specific.
+- 22 new tests (162 total).
+
 ## 1.6.0 — Compliance release (from a real agent session)
 
 A real Claude Code session followed Laws 1-2 but skipped Law 3, `--verify` and `--impact`. Every rule is now proportional and every tool earns its call:

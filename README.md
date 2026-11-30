@@ -47,11 +47,34 @@ Windows PowerShell:
 git clone https://github.com/Byronz123/cartographer "$HOME\.claude\skills\cartographer"
 ```
 
-For Cursor or Windsurf without native skill support, add one line to `.cursorrules` / `.windsurfrules`:
+### Other agents (Cursor, Windsurf, Copilot, Codex, Gemini CLI, Cline)
 
-```text
-Follow the instructions in .agents/skills/cartographer/SKILL.md for every task.
+Claude Code reads `SKILL.md` by itself. Other agents only read their own instruction files. One command writes the Cartographer rules into all of them:
+
+```bash
+python3 .agents/skills/cartographer/scripts/install_agents.py              # AGENTS.md + agents this project uses
+python3 .agents/skills/cartographer/scripts/install_agents.py --agents all # every supported agent
+python3 .agents/skills/cartographer/scripts/install_agents.py --dry-run    # preview, write nothing
+python3 .agents/skills/cartographer/scripts/install_agents.py --remove     # undo, byte-exact
 ```
+
+| Agent | File written |
+|---|---|
+| Codex, Cursor, Copilot agent, Aider, Zed, … (open standard) | `AGENTS.md` |
+| Claude Code | `CLAUDE.md` |
+| Cursor | `.cursor/rules/cartographer.mdc` (`alwaysApply: true`) |
+| Windsurf | `.windsurf/rules/cartographer.md` (`trigger: always_on`) |
+| GitHub Copilot | `.github/copilot-instructions.md` |
+| Gemini CLI | `GEMINI.md` |
+| Cline | `.clinerules/cartographer.md` |
+
+How it keeps your files safe:
+
+- In shared files, only a marked `<!-- cartographer:start/end -->` block is touched.
+- Your own rule files are never overwritten without `--force`.
+- Reruns are idempotent; BOM and CRLF line endings are kept.
+- If any file can't be handled safely, nothing is changed.
+- Install the skill inside the project (`.agents/skills/cartographer`) so the paths in these files are relative and can be committed for the whole team.
 
 ---
 
@@ -108,7 +131,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 # Workspace Map: `acme-api` — query: `invoice total vat discount`
 
 **Root:** `/home/dev/acme-api`
-**Engine:** rust (cartographer-core 1.6.0)
+**Engine:** rust (cartographer-core 1.7.0)
 **Stats:** 11 files scanned; showing top 2 relevant (terms: invoice, total, vat, discount)
 
 ## Relevant Files (most relevant first)
@@ -265,6 +288,7 @@ cartographer/
 - scripts/map_workspace.py        # Skeleton map, --query ranking, --impact, --changed, --json
 - scripts/surgical_read.py        # Line-exact reader (--start/--end or --symbol)
 - scripts/checkpoint_manager.py   # Telegraphic state + verifier
+- scripts/install_agents.py       # Writes the rules for Cursor/Windsurf/Copilot/Codex/Gemini/Cline
 - scripts/install_core.py         # Optional Rust engine installer (SHA-256 verified)
 - assets/STATE_TEMPLATE.md        # Template for .cartographer_state.md
 - core/                           # Rust engine source (cartographer-core)

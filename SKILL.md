@@ -7,7 +7,7 @@ description: >-
   than 5 steps or 3+ files), AFTER context compaction or when resuming, and BEFORE saying a
   coding task is done. Gives a ranked skeleton map with exact line ranges, line-exact reads,
   telegraphic task memory, and syntax verification.
-version: 1.6.0
+version: 1.7.0
 triggers:
   - new workspace
   - explore project
@@ -84,6 +84,9 @@ body that keep its contract (e.g. a constant, a condition, a message).
    Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`); a missing tool is reported, never faked.
 2. It must end `✔ Verification passed`. On `✘`, fix the **first** error (a caret marks the line),
    then re-run. `✘` on a git file you never touched → pre-existing; tell the user, don't silently fix.
+   It also prints `Laws this task: ✔ 1 survey · ✔ 2 surgical · – impact · – 3 memory · ✔ 4 verify`
+   from a local log of this task's Cartographer calls. Every `✘`/`⚠` line names what was missed;
+   fix it now when you can (e.g. re-read a changed file surgically), and mention the rest.
 3. Then run the commands it prints after `Next:` (the project's tests/lint/build) and any related
    tests from `--impact`. If one cannot run, say so in your answer.
 4. Terminal errors: use only the **≤5 root-cause lines** (first error, its file:line, the failing

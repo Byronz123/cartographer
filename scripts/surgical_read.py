@@ -317,6 +317,13 @@ def main(argv=None):
             rows[0] += f" ⚠ {APPROX[0]}"
         for row in rows:
             out(row)
+        root = map_workspace.project_root(path, fallback=Path.cwd())
+        try:
+            rel = Path(path).resolve().relative_to(root).as_posix()
+        except ValueError:
+            rel = Path(path).name
+        map_workspace.record_event(root, "read", file=rel, start=start, end=min(end, len(lines)),
+                                   total=len(lines))
     except ReadError as exc:
         out(f"error: {exc}")
         return 1

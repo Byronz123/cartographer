@@ -31,6 +31,8 @@ A `**Budget:**` line says when this happened. Use `--query` or `--path <subdir>`
 | `--query` finds nothing | Use identifiers seen in the full map; English/Indonesian filler words are ignored |
 | Force engine (debugging) | `--engine python` or `--engine rust` (both skip the cache) |
 | Disable cache | Set `CARTOGRAPHER_NO_CACHE=1` |
+| Disable the task log / `Laws this task` line | Set `CARTOGRAPHER_NO_LOG=1` |
+| Rules for other agents | `install_agents.py` (`--agents all`, `--dry-run`, `--remove`) |
 | Machine-readable output | `--json` |
 
 **Cache.**
@@ -69,6 +71,22 @@ Entries over 160 characters trigger a warning. Only the newest 12 completed step
 **C — Resume after compaction:** `--status`, then `map_workspace.py --changed`, then continue at the Current Active Step.
 
 **D — "Review my changes":** `--changed` (or `--changed main`), then surgical reads of the changed symbols, then `--verify` and the suggested checks.
+
+## The `Laws this task` line
+
+`--verify` summarises which Laws the current task followed. It is built from a local event log.
+
+- **What is logged:** one JSON line per Cartographer call: the command kind, relative file paths, line numbers and timestamps. File contents and absolute paths are never logged.
+- **Where:** the user cache folder (`…/cartographer/sessions/`), never inside the project.
+- **What counts as a task:** everything since the last passed `--verify`, at most 12 hours back.
+
+| Mark | Meaning |
+|---|---|
+| `✔` | Done this task |
+| `⚠ 2 surgical` | A changed file over 120 lines was never read with `surgical_read.py` (maybe read whole) |
+| `✘ 1 survey` | No `map_workspace.py` call this task |
+| `✘ 3 memory` | 3+ code files changed and no state file |
+| `–` | Not needed for this task (impact only for signature/export/name changes) |
 
 ## When each Law applies
 
