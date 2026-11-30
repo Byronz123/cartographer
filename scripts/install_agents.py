@@ -21,6 +21,7 @@ Standard library only. Works on Windows, macOS and Linux.
 """
 
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -187,6 +188,96 @@ def _prune_empty_dirs(directory, project):
         d = d.parent
 
 
+# --------------------------------------------------------------------------- #
+# --enforce: Claude Code hooks (scripts/hook_guard.py)
+# --------------------------------------------------------------------------- #
+SETTINGS_FILE = ".claude/settings.local.json"  # personal: holds this machine's paths
+HOOK_SCRIPT = (SKILL_DIR / "scripts" / "hook_guard.py").resolve()
+PRE_TOOL_MATCHER = "Read|Bash|Edit|Write|MultiEdit|NotebookEdit"
+
+
+def _hook_entry(timeout):
+    # Exec form (command + args): no shell quoting issues on Windows/PowerShell/bash.
+    return {"type": "command", "command": sys.executable, "args": [str(HOOK_SCRIPT)], "timeout": timeout}
+
+
+def _is_ours(hook):
+    text = json.dumps(hook)
+    return isinstance(hook, dict) and "hook_guard.py" in text
+
+
+def _strip_ours(settings):
+    """Remove every Cartographer hook; drop groups/events that become empty."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return settings
+    for event in list(hooks):
+        groups = hooks[event]
+        if not isinstance(groups, list):
+            continue
+        kept = []
+        for group in groups:
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                inner = [h for h in group["hooks"] if not _is_ours(h)]
+                if inner:
+                    kept.append({**group, "hooks": inner})
+                elif not group["hooks"]:
+                    kept.append(group)
+            else:
+                kept.append(group)
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+    if not hooks:
+        del settings["hooks"]
+    return settings
+
+
+def plan_enforce(project, remove):
+    """Return (action, new_text) for .claude/settings.local.json."""
+    path = Path(project) / SETTINGS_FILE
+    if path.exists():
+        try:
+            text, _bom, _nl = read_file(path)
+            current = json.loads(text) if text.strip() else {}
+        except ValueError:
+            raise InstallError(f"{path} is not valid JSON; fix it first (Cartographer will not overwrite it)")
+        if not isinstance(current, dict):
+            raise InstallError(f"{path} does not contain a JSON object")
+    else:
+        if remove:
+            return "absent", None
+        text, current = "", {}
+    before = json.dumps(current, sort_keys=True)
+    settings = _strip_ours(json.loads(json.dumps(current)))
+    if not remove:
+        hooks = settings.setdefault("hooks", {})
+        hooks.setdefault("PreToolUse", []).append({"matcher": PRE_TOOL_MATCHER, "hooks": [_hook_entry(15)]})
+        hooks.setdefault("Stop", []).append({"hooks": [_hook_entry(30)]})
+    if json.dumps(settings, sort_keys=True) == before:
+        return "unchanged", None
+    if remove and not settings and path.exists():
+        return "delete", None
+    return ("update" if path.exists() else "create"), json.dumps(settings, indent=2) + "\n"
+
+
+def run_enforce(project, remove=False, dry_run=False):
+    project = Path(project).resolve()
+    path = project / SETTINGS_FILE
+    action, new = plan_enforce(project, remove)
+    if not dry_run:
+        if action in ("create", "update"):
+            bom, nl = False, "\n"
+            if path.exists():
+                _t, bom, nl = read_file(path)
+            write_file(path, new, bom, nl)
+        elif action == "delete":
+            path.unlink()
+            _prune_empty_dirs(path.parent, project)
+    return ("claude hooks", path, action)
+
+
 def detect(project):
     found = list(DEFAULT_ALWAYS)
     for name, (_rel, _kind, markers) in AGENTS.items():
@@ -246,6 +337,8 @@ def main(argv=None):
     parser.add_argument("--remove", action="store_true", help="Remove the Cartographer rules again")
     parser.add_argument("--dry-run", action="store_true", help="Show what would change, write nothing")
     parser.add_argument("--force", action="store_true", help="Replace a foreign dedicated rule file")
+    parser.add_argument("--enforce", action="store_true",
+                        help="Also install Claude Code hooks that block skipped Laws (.claude/settings.local.json)")
     args = parser.parse_args(argv)
     project = Path(args.project)
     if not project.is_dir():
@@ -253,7 +346,11 @@ def main(argv=None):
         return 2
     try:
         agents = parse_agents(args.agents, project.resolve())
+        if args.enforce:
+            plan_enforce(project.resolve(), args.remove)  # validate first: all-or-nothing
         results = run(project, agents, remove=args.remove, dry_run=args.dry_run, force=args.force)
+        if args.enforce:
+            results.append(run_enforce(project, remove=args.remove, dry_run=args.dry_run))
     except InstallError as exc:
         say(f"error: {exc}")
         say("Nothing was changed.")
