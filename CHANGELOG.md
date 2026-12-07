@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** `requirements.txt` parsing printed a `DeprecationWarning` to stderr on Python 3.13+ (`re.split` got `maxsplit` positionally).
+- **Fix:** the `--impact` footnote now lists every language the import graph covers (Java/Kotlin, C#, PHP and Ruby were missing).
+- **Docs:** README has a 60-second Quick Start on `psf/requests`, a capability table, a comparison with Aider, Serena and Repomix, and collapsed reference sections. `assets/demo.tape` records the demo GIF with VHS.
+
 ## 1.8.0 — Depth, accuracy and enforcement
 
 Every stage was measured on real code: the Python stdlib, 704 JDK 21 files, npm's sources, and a 50,000-file synthetic repository.
