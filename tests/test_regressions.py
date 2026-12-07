@@ -35,6 +35,18 @@ class TestMapRegressions(TempProject):
         self.assertNotIn("SyntaxWarning", err)
         self.assertIn("def f() [L1]".replace("L1", "L2"), out)
 
+    def test_requirements_txt_parses_without_deprecation_warning(self):
+        # Python 3.13+ warns when re.split() gets maxsplit positionally.
+        import warnings
+        self.write("requirements.txt", "requests>=2.0\nflask[async]==3.0\n# note\n")
+        self.write("app.py", "def main(): pass\n")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            code, out, _ = self.scan()
+        self.assertEqual(code, 0)
+        self.assertIn("deps: requests, flask", out)
+        self.assertEqual([str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)], [])
+
     def test_pathologically_nested_file_does_not_crash(self):
         self.write("deep.py", "x = " + "-" * 200000 + "1\n")
         self.write("ok.py", "def fine(): pass\n")
