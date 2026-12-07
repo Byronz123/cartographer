@@ -7,7 +7,7 @@ description: >-
   than 5 steps or 3+ files), AFTER context compaction or when resuming, and BEFORE saying a
   coding task is done. Gives a ranked skeleton map with exact line ranges, line-exact reads,
   telegraphic task memory, and syntax verification.
-version: 1.8.0
+version: 1.8.1
 triggers:
   - new workspace
   - explore project

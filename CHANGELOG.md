@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.1 — Every caller, better plain-language search
 
 - **`--refs NAME`: every use of a function, class or method.** `--find` says where a name is defined and `--impact` which files depend on a file; `--refs Invoice.total` lists the exact lines that call or use it, before you change its signature.
   - Definitions first, then uses in the defining file and its direct importers (verified by the import graph), then other whole-word matches, indirect importers first.

@@ -246,7 +246,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 # Workspace Map: `acme-api` — query: `invoice total vat discount`
 
 **Root:** `/home/dev/acme-api`
-**Engine:** rust (cartographer-core 1.8.0)
+**Engine:** rust (cartographer-core 1.8.1)
 **Stats:** 11 files scanned; showing top 2 relevant (terms: invoice, total, vat, discount)
 
 ## Relevant Files (most relevant first)
