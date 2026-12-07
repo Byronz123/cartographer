@@ -7,6 +7,9 @@
   - Built-in programming synonyms (`fifo` ↔ `queue`, `compare` ↔ `diff`/`cmp`, `comma separated` → `csv`). A synonym match scores 0.6 of the user's own word and never counts twice.
   - Cost: about 0.1 s more per warm `--query` on a 2,300-file repository.
 - **Pinned eval corpus.** `ranking_eval.py --stdlib <CPython Lib/>` uses CPython v3.12.8 in CI, so scores no longer change with the runner's Python (Python 3.15's own stdlib scored 4 points lower). `--verbose` hides holdout misses so tuning cannot see them; `--show-holdout` prints them.
+- **Fix:** `requirements.txt` parsing printed a `DeprecationWarning` to stderr on Python 3.13+ (`re.split` got `maxsplit` positionally).
+- **Fix:** the `--impact` footnote now lists every language the import graph covers (Java/Kotlin, C#, PHP and Ruby were missing).
+- **Docs:** README has a 60-second Quick Start on `psf/requests`, a capability table, a comparison with Aider, Serena and Repomix, and collapsed reference sections. `assets/demo.tape` records the demo GIF with VHS.
 
 ## 1.8.0 — Depth, accuracy and enforcement
 

@@ -1080,7 +1080,7 @@ def extract_manifest(name, text):
             for raw in text.splitlines():
                 line = raw.strip()
                 if line and not line.startswith(("#", "-")):
-                    found.append(re.split(r"[<>=!~;\[ ]", line, 1)[0])
+                    found.append(re.split(r"[<>=!~;\[ ]", line, maxsplit=1)[0])
             if found:
                 deps.append("deps: " + ", ".join(found))
     except (ValueError, IndexError, AttributeError):
@@ -2355,8 +2355,8 @@ def build_impact_report(root, targets, max_chars, engine="auto"):
         parts.append(f"- Related tests: {short_list(tests) if tests else 'none found'}")
         risk = "HIGH" if len(direct) + len(transitive) >= 10 else "MEDIUM" if direct else "LOW"
         parts += [f"- Risk: **{risk}** — review every importer above before changing public signatures", ""]
-    parts.append("> Graph covers Python, JS/TS (relative and `@/` imports) and Go (module imports). "
-                 "Dynamic imports and other languages are not tracked.")
+    parts.append("> Graph covers Python, JS/TS (relative, tsconfig paths, workspaces), Go, Java/Kotlin, "
+                 "C#, PHP and Ruby. Imports built at runtime (computed paths, importlib) are not tracked.")
     return truncate("\n".join(parts), max_chars)
 
 
