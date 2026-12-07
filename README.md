@@ -71,7 +71,7 @@ Once it works for you, [install it for your agent](#-install) so the agent does 
 
 | Capability | What it does | Why it matters |
 |---|---|---|
-| **Ranked skeleton map** (`--query`) | BM25F search over paths, symbol names, docstrings and imports; shows signatures with exact `[L18-23]` ranges | The agent finds the right file on the first try (90.7% top-1, 97.9% top-5 on a 97-query eval) instead of `ls -R` and guessing |
+| **Ranked skeleton map** (`--query`) | BM25F search over paths, symbol names, docstrings and imports, with word forms and programming synonyms; shows signatures with exact `[L18-23]` ranges | The agent finds the right file on the first try (86.1% top-1, 96.4% top-5 on a 137-query eval with a 33-query holdout) instead of `ls -R` and guessing |
 | **Surgical reads** (`--symbol`, `--start/--end`) | Prints one function, class or Markdown section by name | 80–92% fewer tokens when editing inside medium and large files |
 | **Impact check** (`--impact`, `--changed`) | Lists direct and transitive importers, related tests and a risk level | Fewer broken callers the agent never looked at |
 | **Telegraphic memory** (`.cartographer_state.md`) | Objective, progress and decisions in a few dozen tokens | Long tasks survive context compaction and resumes |
@@ -205,14 +205,16 @@ Tokens ≈ characters ÷ 4 on both sides.
 - The exploration rows compare against reading every source file. The map is a capped overview (`--max-chars 12000`), not a full copy. When a repository is too big for the budget, the map reduces per-file detail (25 → 3 symbols) instead of dropping files.
 - The skill itself is cheap to load: `SKILL.md` is about 1.3k tokens. Details live in `references/REFERENCE.md`, which the agent reads only when needed.
 
-**Ranking accuracy.** [`benchmarks/ranking_eval.py`](benchmarks/ranking_eval.py) checks 97 queries: "named" ones mention a module, "concept" ones only describe the task, and "holdout" ones were never used for tuning. CI fails if top-1 drops below 85% or top-5 below 95%.
+**Ranking accuracy.** [`benchmarks/ranking_eval.py`](benchmarks/ranking_eval.py) checks 137 queries: "named" ones mention a module, "concept" ones only describe the task, and "holdout" ones were never used for tuning (their misses are hidden from `--verbose`). The corpus is pinned to CPython v3.12.8's `Lib/` (`--stdlib`), so scores do not drift with your Python version. CI fails if top-1 drops below 85% or top-5 below 95%.
 
 | Query kind | top-1 | top-5 |
 |---|---|---|
 | Named (72) | 98.6% | 100% |
-| Concept (16) | 81.2% | 87.5% |
-| Holdout (9) | 44.4% | 100% |
-| **All (97)** | **90.7%** | **97.9%** |
+| Concept (32) | 78.1% | 93.8% |
+| Holdout (33) | 66.7% | 90.9% |
+| **All (137)** | **86.1%** | **96.4%** |
+
+Version 1.8.0 scored 81.0% top-1 and 92.7% top-5 on the same 137 queries (holdout: 54.5% / 84.8%). Word forms (`producers` = `producer`) now count as full matches, and a small built-in table of programming synonyms (`fifo` ↔ `queue`, `comma separated` → `csv`) bridges plain-language queries to code names.
 
 **Speed** (≈2,500 Python files, Windows, `--depth 3`):
 
@@ -227,7 +229,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 
 | Behaviour | Without Cartographer | With Cartographer |
 |---|---|---|
-| Finding the right file | `ls -R`, `find`, opening files to guess | `--query` ranking (TF-IDF over paths, symbols, docstrings, imports) |
+| Finding the right file | `ls -R`, `find`, opening files to guess | `--query` ranking (BM25F over paths, symbols, docstrings, imports, with word forms and synonyms) |
 | Reading code | Whole file into context | Exact lines `[L18-23]` ± 5 context |
 | Editing a shared file | Breaks callers it never saw | `--impact` lists importers, related tests and a risk level |
 | Long tasks | Forgets decisions after compaction | `--status` restores objective, progress and next steps in a few lines |
