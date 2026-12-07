@@ -126,6 +126,37 @@ class TestQuery(TempProject):
         self.assertEqual(re.findall(r"### \d+\. `([^`]+)`", out), ["auth/login.py"])
         self.assertIn("terms: login", out)
 
+    def test_word_forms_count_fully(self):
+        # "producers" must match "producer" as well as the exact word would.
+        self.write("work/pipeline.py", '"""A multi-producer, multi-consumer buffer."""\ndef run(): pass\n')
+        self.write("work/other.py", '"""Producing reports."""\ndef producers_report(): pass\n')
+        ranked, _ = map_workspace.rank_files(
+            {"work/pipeline.py": {"symbols": ["module — A multi-producer, multi-consumer buffer.", "def run() [L2]"]},
+             "work/other.py": {"symbols": ["module — Producing reports."]}},
+            "producers consumers", 5)
+        self.assertEqual(ranked[0][0], "work/pipeline.py")
+        self.assertEqual(ranked[0][2], ["producers", "consumers"])
+
+    def test_stems_are_prefixes(self):
+        # rank_files' substring pre-filter is only sound if every stem is a prefix of its word.
+        for word in ("parsing", "parser", "classes", "entries", "duplication", "management",
+                     "compressed", "files", "boxes", "status", "copy", "date"):
+            self.assertTrue(word.startswith(map_workspace._stem(word)), word)
+        self.assertEqual(len({map_workspace._stem(w) for w in ("parse", "parser", "parsing", "parsed")}), 1)
+        self.assertEqual(map_workspace._stem("classes"), map_workspace._stem("class"))
+
+    def test_synonyms_find_the_file_but_rank_below_the_real_word(self):
+        infos = {"jobs/queue.py": {"symbols": ["class Queue [L1-9]"]},
+                 "jobs/fifo.py": {"symbols": ["class Fifo [L1-9]"]},
+                 "jobs/misc.py": {"symbols": ["def helper() [L1]"]}}
+        ranked, _ = map_workspace.rank_files(infos, "fifo", 5)
+        self.assertEqual([r[0] for r in ranked], ["jobs/fifo.py", "jobs/queue.py"])
+        ranked, _ = map_workspace.rank_files(infos, "comma separated", 5)
+        self.assertEqual(ranked, [])  # no file mentions csv
+        infos["io/csv_tools.py"] = {"symbols": ["def load() [L1]"]}
+        ranked, _ = map_workspace.rank_files(infos, "comma separated", 5)
+        self.assertEqual([r[0] for r in ranked], ["io/csv_tools.py"])  # only via the phrase
+
     def test_no_match_falls_back_to_full_map(self):
         self.build()
         _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--query", "kubernetes"])

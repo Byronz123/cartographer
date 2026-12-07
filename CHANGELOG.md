@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Ranking for plain-language queries.** On a larger eval (137 queries, holdout grown from 9 to 33), top-1 rose from 81.0% to 86.1% and top-5 from 92.7% to 96.4%. Holdout top-1 rose from 54.5% to 66.7%.
+  - Word forms count as full matches: `producers` = `producer`, `parsing` = `parser` = `parse`. The stemmer only removes suffixes, so the fast substring pre-filter stays exact.
+  - Built-in programming synonyms (`fifo` ↔ `queue`, `compare` ↔ `diff`/`cmp`, `comma separated` → `csv`). A synonym match scores 0.6 of the user's own word and never counts twice.
+  - Cost: about 0.1 s more per warm `--query` on a 2,300-file repository.
+- **Pinned eval corpus.** `ranking_eval.py --stdlib <CPython Lib/>` uses CPython v3.12.8 in CI, so scores no longer change with the runner's Python (Python 3.15's own stdlib scored 4 points lower). `--verbose` hides holdout misses so tuning cannot see them; `--show-holdout` prints them.
+
 ## 1.8.0 — Depth, accuracy and enforcement
 
 Every stage was measured on real code: the Python stdlib, 704 JDK 21 files, npm's sources, and a 50,000-file synthetic repository.
