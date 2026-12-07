@@ -12,6 +12,7 @@ import argparse
 import ast
 import fnmatch
 import hashlib
+import io
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize as pytokenize
 import warnings
 from pathlib import Path
 
@@ -2659,6 +2661,144 @@ def build_find_report(root, depth, name, max_chars, engine="auto"):
     return truncate("\n".join(parts), max_chars)
 
 
+REFS_PER_FILE = 8
+REFS_COMMON = 300  # more hits than this: the name is too common to be useful unqualified
+
+
+def _python_name_lines(text, word):
+    """1-based lines where `word` is a Python NAME token (never in strings or comments)."""
+    hits = []
+    try:
+        for tok in pytokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == pytokenize.NAME and tok.string == word:
+                if not hits or hits[-1] != tok.start[0]:
+                    hits.append(tok.start[0])
+    except (pytokenize.TokenError, IndentationError, SyntaxError):
+        # Broken file: fall back to a word match with comments stripped.
+        pat = re.compile(rf"(?<![\w$]){re.escape(word)}(?![\w$])")
+        hits = [i for i, line in enumerate(text.splitlines(), 1) if pat.search(line.split("#", 1)[0])]
+    return hits
+
+
+def _code_name_lines(text, word, lang):
+    """1-based lines where `word` appears as a whole word outside strings and comments."""
+    pat = re.compile(rf"(?<![\w$]){re.escape(word)}(?![\w$])")
+    hits = []
+    state = LexState()
+    for i, line in enumerate(text.splitlines(), 1):
+        if lang == "rb":
+            code = line.split("#", 1)[0]
+        else:
+            code = "".join(code_chars(line, state, lang))
+        if word in code and pat.search(code):
+            hits.append(i)
+    return hits
+
+
+def find_references(root, infos, word):
+    """{rel: [(line, source line)]} for every whole-word use of `word` in source files."""
+    out = {}
+    for rel in infos:
+        ext = posixpath.splitext(rel)[1].lower()
+        if ext != ".py" and ext not in REGEX_RULES:
+            continue
+        text = read_text(root / rel)
+        if not text or word not in text:
+            continue
+        lines = (_python_name_lines(text, word) if ext == ".py"
+                 else _code_name_lines(text, word, REGEX_RULES[ext]))
+        if lines:
+            src = text.splitlines()
+            out[rel] = [(n, src[n - 1].strip()) for n in lines if n <= len(src)]
+    return out
+
+
+def build_refs_report(root, name, max_chars, engine="auto"):
+    """Where is NAME used? Definitions first, then uses in files that import a defining
+    file (verified by the import graph), then other whole-word matches (unverified)."""
+    root, _entries, _stats, infos, engine_label = scan(root, UNLIMITED_DEPTH, engine)
+    want = name.strip()
+    word = want.rsplit(".", 1)[-1]
+    owner = want.rsplit(".", 1)[0].rsplit(".", 1)[-1] if "." in want else None
+    defs = {}
+    same_name = {}  # rel -> {start line: qualified name} of every definition called `word`
+    for rel, info in infos.items():
+        for qual, start, _end, sym in qualified_symbols(info["symbols"]):
+            if qual.rsplit(".", 1)[-1] != word:
+                continue
+            same_name.setdefault(rel, {})[start] = qual
+            if qual == want or owner is None:
+                defs.setdefault(rel, []).append((start, sym.strip()))
+    graph = build_graph(infos, root)
+    importers, distant = set(), set()
+    for rel in defs:
+        direct, transitive, _tests = impact_of(rel, graph, infos)
+        importers |= set(direct)
+        distant |= set(transitive)
+    distant -= importers
+    refs = find_references(root, infos, word)
+    verified, other = [], []
+    total = 0
+    for rel in sorted(refs):
+        own = {start for start, _ in defs.get(rel, [])}
+        others = same_name.get(rel, {})
+        hits = [(n, f"[defines {others[n]}] {s}" if n in others else s)
+                for n, s in refs[rel] if n not in own]
+        if not hits:
+            continue
+        if rel in defs or rel in importers:
+            verified.append((rel, hits))
+        elif owner is None or rel in distant or owner in (read_text(root / rel) or ""):
+            other.append((rel, hits))  # a method name alone is too weak without its class
+        else:
+            continue
+        total += len(hits)
+    # Implementation files first, tests last; within each, most uses first. Unverified
+    # matches in files that import the definition indirectly come before unrelated ones.
+    def order(group):
+        return sorted(group, key=lambda fh: (fh[0] not in distant, is_test_path(fh[0]), -len(fh[1]), fh[0]))
+    verified, other = order(verified), order(other)
+    n_files = len(verified) + len(other)
+    n_tests = sum(1 for rel, _ in verified + other if is_test_path(rel))
+    parts = [f"# References to `{want}` in `{root.name}`", "", f"**Engine:** {engine_label}  ",
+             f"**Found:** {total} use(s) in {n_files} file(s) ({n_tests} test file(s)), "
+             f"{sum(len(v) for v in defs.values())} definition(s)", ""]
+    if total > REFS_COMMON and owner is None:
+        parts += [f"> `{word}` is a common name. Qualify it as `Class.{word}`, or add `--path <subdir>`, "
+                  "to narrow the list.", ""]
+    if defs:
+        parts.append("## Definitions")
+        parts.append("")
+        for rel in sorted(defs):
+            parts += [f"- `{rel}` — {sym}" for _start, sym in defs[rel]]
+        parts.append("")
+    else:
+        parts += [f"> No definition named `{want}` was found; every match below is unverified.", ""]
+
+    def section(title, group):
+        if not group:
+            return
+        parts.append(f"## {title} ({len(group)} file(s))")
+        parts.append("")
+        for rel, hits in group:
+            tag = " (test)" if is_test_path(rel) else ""
+            parts.append(f"### `{rel}`{tag} — {len(hits)} use(s)")
+            for n, src in hits[:REFS_PER_FILE]:
+                parts.append(f"- L{n}: `{src[:110] + ('…' if len(src) > 110 else '')}`")
+            if len(hits) > REFS_PER_FILE:
+                parts.append(f"- … +{len(hits) - REFS_PER_FILE} more")
+            parts.append("")
+
+    section("Uses in the defining file and its direct importers", verified)
+    section("Other whole-word matches (indirect importers first; may be a different symbol)", other)
+    if not n_files:
+        parts += [f"No uses of `{word}` outside its definition.", ""]
+    parts.append("> Whole-word matches outside strings and comments. Calls through aliases, "
+                 "`getattr`/reflection or string names are not found. "
+                 "Read a hit with `surgical_read.py --file <path> --start <L> --end <L>`.")
+    return truncate("\n".join(parts), max_chars)
+
+
 def build_json(root, depth, engine="auto"):
     """Full analysis as a JSON-serializable dict (for tools and other agents)."""
     root, entries, stats, infos, engine_label = scan(root, depth, engine)
@@ -2707,6 +2847,10 @@ def main(argv=None):
         help="Where is NAME defined? (function/class/method, or Class.method)",
     )
     mode.add_argument(
+        "--refs", metavar="NAME",
+        help="Where is NAME used? Every call/use, split into import-verified and other matches",
+    )
+    mode.add_argument(
         "--query", metavar="TEXT",
         help="Task keywords: show only the most relevant files (with line ranges) first",
     )
@@ -2746,7 +2890,7 @@ def main(argv=None):
     max_chars = max(500, args.max_chars)
     try:
         if args.json:
-            if any(v is not None for v in (args.changed, args.impact, args.query, args.find)):
+            if any(v is not None for v in (args.changed, args.impact, args.query, args.find, args.refs)):
                 print("error: --json works with the default map only", file=sys.stderr)
                 return 2
             report = json.dumps(build_json(root, depth, args.engine), ensure_ascii=False, indent=1)
@@ -2755,6 +2899,11 @@ def main(argv=None):
                 print("error: --find needs a name", file=sys.stderr)
                 return 2
             report = build_find_report(root, query_depth, args.find, max_chars, args.engine)
+        elif args.refs is not None:
+            if not args.refs.strip() or not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", args.refs.strip()):
+                print("error: --refs needs a name like `total` or `Invoice.total`", file=sys.stderr)
+                return 2
+            report = build_refs_report(root, args.refs, max_chars, args.engine)
         elif args.query is not None:
             if not args.query.strip():
                 print("error: --query needs at least one keyword", file=sys.stderr)
@@ -2779,7 +2928,8 @@ def main(argv=None):
     except UnicodeEncodeError:
         enc = sys.stdout.encoding or "ascii"
         sys.stdout.write((report + "\n").encode(enc, errors="replace").decode(enc))
-    mode = ("json" if args.json else "find" if args.find is not None else "query" if args.query is not None
+    mode = ("json" if args.json else "find" if args.find is not None else "refs" if args.refs is not None
+            else "query" if args.query is not None
             else "changed" if args.changed is not None else "impact" if args.impact is not None else "map")
     record_event(project_root(root), "map", mode=mode)
     return 0

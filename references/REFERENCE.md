@@ -63,7 +63,7 @@ Entries over 160 characters trigger a warning. Only the newest 12 completed step
 **B — "Rename `get_user` to `fetch_user`"**
 
 1. `--query "get user"` → `app/users.py` (a Hotspot).
-2. `--impact app/users.py` → 6 importers, tests in `tests/test_users.py`.
+2. `--impact app/users.py` → 6 importers, tests in `tests/test_users.py`. `--refs get_user` → the 9 exact call lines.
 3. `--init "rename get_user→fetch_user; tests pass"`, then `--update --next "rename def;fix 6 importers;run tests"`.
 4. For each importer: `surgical_read.py --symbol <caller>`, edit, then `--update --done ... --files ...`.
 5. `--verify` ✔, then `pytest tests/test_users.py`, then the full suite.

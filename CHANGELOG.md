@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`--refs NAME`: every use of a function, class or method.** `--find` says where a name is defined and `--impact` which files depend on a file; `--refs Invoice.total` lists the exact lines that call or use it, before you change its signature.
+  - Definitions first, then uses in the defining file and its direct importers (verified by the import graph), then other whole-word matches, indirect importers first.
+  - Python uses the tokenizer: names in strings and comments never count. Other languages use the shared lexer, so strings and comments are skipped there too.
+  - Other definitions with the same name (overrides, other classes) are labelled `[defines Session.send]`.
+  - `Class.method` drops unrelated files that never mention the class, so `sock.send(...)` in an unrelated file does not show up for `HTTPAdapter.send`.
+  - Counts as an impact check in the `Laws this task` line.
+
 ## 1.8.0 — Depth, accuracy and enforcement
 
 Every stage was measured on real code: the Python stdlib, 704 JDK 21 files, npm's sources, and a 50,000-file synthetic repository.

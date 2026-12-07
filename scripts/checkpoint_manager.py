@@ -435,7 +435,7 @@ def compliance_report(root, targets, has_state):
     events = map_workspace.read_task_events(root)
     maps = [e for e in events if e.get("k") == "map"]
     reads = [e for e in events if e.get("k") == "read"]
-    impacts = [e for e in maps if e.get("mode") == "impact"]
+    impacts = [e for e in maps if e.get("mode") in ("impact", "refs")]
     memory = [e for e in events if e.get("k") == "checkpoint" and e.get("action") in ("init", "update")]
     code = [t for t in targets if Path(t).suffix.lower() in VERIFY_CODE_EXTS]
     read_files = {e.get("file") for e in reads}

@@ -53,7 +53,8 @@ each is scaled to the task, so none is optional "ceremony".
 
 **Impact check** — run `map_workspace.py --impact <file>` *before* you change anything other code
 relies on: a function/method **signature**, an **exported** name, a **rename/move/delete**, a return
-type or shape. Then fix every direct importer it lists. Not needed for changes inside a function
+type or shape. Then fix every direct importer it lists. For one function or method, `--refs Name`
+(or `--refs Class.method`) lists every line that uses it. Not needed for changes inside a function
 body that keep its contract (e.g. a constant, a condition, a message).
 
 ## Law 2 — Surgical Reading Only
@@ -102,6 +103,7 @@ body that keep its contract (e.g. a constant, a condition, a message).
 | Whole-repo overview | `map_workspace.py` (`--path sub/`, `--depth 2`, `--max-chars 25000`) |
 | Read lines / a symbol | `surgical_read.py --file F --start A --end B` / `--symbol Name` |
 | Who depends on a file | `map_workspace.py --impact F` |
+| Every use of a function | `map_workspace.py --refs Invoice.total` |
 | Work in progress | `map_workspace.py --changed [REF]` |
 | Memory (long tasks) | `checkpoint_manager.py --status / --init / --update / --clean` |
 | Done? | `checkpoint_manager.py --verify` → then its `Next:` commands |
@@ -112,7 +114,7 @@ installing it) are in `references/REFERENCE.md`. Read it only when you need it.
 **Final check before you say "done"** — answer each in your head:
 1. Did I start with `--query`/`--find` (not `ls -R`/full reads)?
 2. Did I read files over 120 lines only surgically?
-3. Did I run `--impact` if I changed a signature, export or name?
+3. Did I run `--impact` / `--refs` if I changed a signature, export or name?
 4. Long task (>5 steps or 3+ files)? Then is the state file up to date?
 5. Did `--verify` pass, and did I run its `Next:` checks (or say why not)?
 6. If a state file exists, did I ask whether to keep it?

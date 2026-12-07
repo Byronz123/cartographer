@@ -149,7 +149,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 |---|---|---|
 | Finding the right file | `ls -R`, `find`, opening files to guess | `--query` ranking (TF-IDF over paths, symbols, docstrings, imports) |
 | Reading code | Whole file into context | Exact lines `[L18-23]` ± 5 context |
-| Editing a shared file | Breaks callers it never saw | `--impact` lists importers, related tests and a risk level |
+| Editing a shared file | Breaks callers it never saw | `--impact` lists importers, related tests and a risk level; `--refs` lists every call line |
 | Long tasks | Forgets decisions after compaction | `--status` restores objective, progress and next steps in a few lines |
 | Finishing | "Done!" with a hidden syntax error | `--verify` (state + `git status`) with caret at the failing line |
 
@@ -238,6 +238,7 @@ python3 scripts/map_workspace.py --query "jwt refresh token" --top 10   # ranked
 python3 scripts/map_workspace.py --path . --depth 4 --max-chars 12000   # full compact map
 python3 scripts/map_workspace.py --find Invoice.total                    # where is it defined (any language)
 python3 scripts/map_workspace.py --impact "app/models.py,src/api.ts"    # who depends on these files
+python3 scripts/map_workspace.py --refs Invoice.total                    # every line that uses it
 python3 scripts/map_workspace.py --changed                              # uncommitted + untracked vs HEAD
 python3 scripts/map_workspace.py --changed main                         # everything that differs from main
 python3 scripts/map_workspace.py --json                                 # machine-readable analysis

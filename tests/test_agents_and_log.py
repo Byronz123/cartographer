@@ -127,6 +127,14 @@ class TestComplianceReport(LogCase):
         self.assertEqual(laws, "Laws this task: ✔ 1 survey (impact ×1, query ×1) · ✔ 2 surgical (1 read)"
                                " · ✔ impact (1) · – 3 memory (small task) · ✔ 4 verify")
 
+    def test_refs_counts_as_an_impact_check(self):
+        f = self.big("svc.py")
+        run_main(m, ["--path", str(self.root), "--engine", "python", "--refs", "f1"])
+        run_main(surgical_read, ["--file", str(f), "--start", "1", "--end", "5"])
+        laws = self.laws(self.verify("svc.py"))
+        self.assertIn("✔ 1 survey (refs ×1)", laws)
+        self.assertIn("✔ impact (1)", laws)
+
     def test_small_files_need_no_surgical_read_and_state_counts_as_memory(self):
         self.write("small.py", "x = 1\n")
         run_main(m, ["--path", str(self.root), "--engine", "python", "--find", "x"])
