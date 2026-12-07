@@ -41,8 +41,8 @@ Run from the project root: `python3 "{skill}/scripts/<tool>.py"` (Windows: `pyth
    `map_workspace.py --query "<task words>"` (or `--find Name`) and use its `[La-b]` line ranges.
 2. **Surgical reads.** For files over 120 lines read only the needed block:
    `surgical_read.py --file F --start A --end B` (or `--symbol Class.method`).
-3. **Impact.** Before changing a signature, export or name: `map_workspace.py --impact F`,
-   then fix every importer it lists.
+3. **Impact.** Before changing a signature, export or name: `map_workspace.py --impact F`
+   (or `--refs Name` for every use of one function), then fix every caller it lists.
 4. **Memory for long tasks** (more than 5 steps or 3+ files): `checkpoint_manager.py --init`,
    then `--update --done ... --next ...` in telegraph style; after context compaction run `--status` first.
 5. **Before saying done:** `checkpoint_manager.py --verify` must pass; then run its `Next:` checks.

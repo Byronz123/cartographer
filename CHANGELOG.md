@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`--refs NAME`: every use of a function, class or method.** `--find` says where a name is defined and `--impact` which files depend on a file; `--refs Invoice.total` lists the exact lines that call or use it, before you change its signature.
+  - Definitions first, then uses in the defining file and its direct importers (verified by the import graph), then other whole-word matches, indirect importers first.
+  - Python uses the tokenizer: names in strings and comments never count. Other languages use the shared lexer, so strings and comments are skipped there too.
+  - Other definitions with the same name (overrides, other classes) are labelled `[defines Session.send]`.
+  - `Class.method` drops unrelated files that never mention the class, so `sock.send(...)` in an unrelated file does not show up for `HTTPAdapter.send`.
+  - Counts as an impact check in the `Laws this task` line.
 - **Ranking for plain-language queries.** On a larger eval (137 queries, holdout grown from 9 to 33), top-1 rose from 81.0% to 86.1% and top-5 from 92.7% to 96.4%. Holdout top-1 rose from 54.5% to 66.7%.
   - Word forms count as full matches: `producers` = `producer`, `parsing` = `parser` = `parse`. The stemmer only removes suffixes, so the fast substring pre-filter stays exact.
   - Built-in programming synonyms (`fifo` ↔ `queue`, `compare` ↔ `diff`/`cmp`, `comma separated` → `csv`). A synonym match scores 0.6 of the user's own word and never counts twice.

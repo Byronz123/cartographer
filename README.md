@@ -74,6 +74,7 @@ Once it works for you, [install it for your agent](#-install) so the agent does 
 | **Ranked skeleton map** (`--query`) | BM25F search over paths, symbol names, docstrings and imports, with word forms and programming synonyms; shows signatures with exact `[L18-23]` ranges | The agent finds the right file on the first try (86.1% top-1, 96.4% top-5 on a 137-query eval with a 33-query holdout) instead of `ls -R` and guessing |
 | **Surgical reads** (`--symbol`, `--start/--end`) | Prints one function, class or Markdown section by name | 80–92% fewer tokens when editing inside medium and large files |
 | **Impact check** (`--impact`, `--changed`) | Lists direct and transitive importers, related tests and a risk level | Fewer broken callers the agent never looked at |
+| **Every use of a function** (`--refs Invoice.total`) | Lists each line that calls or uses it, split into import-verified and other matches; strings and comments never count | The agent fixes every caller before it changes a signature |
 | **Telegraphic memory** (`.cartographer_state.md`) | Objective, progress and decisions in a few dozen tokens | Long tasks survive context compaction and resumes |
 | **Zero-error verification** (`--verify`) | Syntax-checks every changed file with the language's own parser, then lists the project's test/lint commands | No more "Done!" with a hidden syntax error |
 | **Works in every agent** (`install_agents.py`) | Writes the rules for Claude Code, Cursor, Windsurf, Copilot, Codex, Gemini CLI, Cline | One skill, same behaviour everywhere |
@@ -231,7 +232,7 @@ The cache lives in your user cache folder, never in the project. Files edited le
 |---|---|---|
 | Finding the right file | `ls -R`, `find`, opening files to guess | `--query` ranking (BM25F over paths, symbols, docstrings, imports, with word forms and synonyms) |
 | Reading code | Whole file into context | Exact lines `[L18-23]` ± 5 context |
-| Editing a shared file | Breaks callers it never saw | `--impact` lists importers, related tests and a risk level |
+| Editing a shared file | Breaks callers it never saw | `--impact` lists importers, related tests and a risk level; `--refs` lists every call line |
 | Long tasks | Forgets decisions after compaction | `--status` restores objective, progress and next steps in a few lines |
 | Finishing | "Done!" with a hidden syntax error | `--verify` (state + `git status`) with caret at the failing line |
 
@@ -323,6 +324,7 @@ python3 scripts/map_workspace.py --query "jwt refresh token" --top 10   # ranked
 python3 scripts/map_workspace.py --path . --depth 4 --max-chars 12000   # full compact map
 python3 scripts/map_workspace.py --find Invoice.total                    # where is it defined (any language)
 python3 scripts/map_workspace.py --impact "app/models.py,src/api.ts"    # who depends on these files
+python3 scripts/map_workspace.py --refs Invoice.total                    # every line that uses it
 python3 scripts/map_workspace.py --changed                              # uncommitted + untracked vs HEAD
 python3 scripts/map_workspace.py --changed main                         # everything that differs from main
 python3 scripts/map_workspace.py --json                                 # machine-readable analysis
