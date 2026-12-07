@@ -18,9 +18,89 @@ A clean context window is also a more accurate one: the agent sees the code it n
 
 Pure Python standard library: no `pip install`. CI-tested on Windows, macOS and Linux (Python 3.9, 3.11 and 3.13). An **optional Rust engine** speeds up very large repositories with byte-identical output.
 
+<!-- Demo GIF goes here once recorded: `vhs assets/demo.tape` writes assets/demo.gif -->
+
 ---
 
-## ⚡ One-Prompt Install
+## 🚀 Quick Start: your first result in 60 seconds
+
+Try it on a real project before wiring it into an agent. This example uses [`requests`](https://github.com/psf/requests); any repository of yours works the same way.
+
+```bash
+git clone https://github.com/Byronz123/cartographer ~/.claude/skills/cartographer
+git clone --depth 1 https://github.com/psf/requests && cd requests
+S=~/.claude/skills/cartographer
+```
+
+**1. Ask where a task lives.** Plain words, no file names needed:
+
+```bash
+python3 $S/scripts/map_workspace.py --query "retry timeout adapter" --top 3
+```
+
+```markdown
+### 1. `src/requests/adapters.py` (score 134.2; matched: retry, timeout, adapter)
+- imported by: `src/requests/models.py`, `src/requests/sessions.py`, `tests/test_adapters.py`, …
+- class HTTPAdapter(BaseAdapter) [L158-748] — The built-in HTTP Adapter for urllib3.
+-   .def __init__(pool_connections: int = DEFAULT_POOLSIZE, …, max_retries: int | Retry = DEFAULT_RETRIES, …) [L201-221]
+-   .def send(request: PreparedRequest, stream: bool = False, timeout: _t.TimeoutType = None, …) [L634-748]
+### 2. `src/requests/exceptions.py` (score 70.9; matched: retry, timeout)
+- class Timeout(RequestException) [L82-88] — The request timed out.
+- class RetryError(RequestException) [L142-143] — Custom retries logic failed
+```
+
+**2. Read only the code you need:**
+
+```bash
+python3 $S/scripts/surgical_read.py --file src/requests/adapters.py --symbol HTTPAdapter.__init__
+```
+
+**3. Edit something, then verify before you call it done.** It syntax-checks every changed file and prints the project's own test command to run next:
+
+```bash
+python3 $S/scripts/checkpoint_manager.py --verify
+```
+
+Result: the agent saw the right 21 lines of a 748-line file plus a ranked map. That is **≈1,370 tokens instead of ≈7,000** for the whole file (80% saved), and it also learned which files import the adapter before touching it.
+
+Once it works for you, [install it for your agent](#-install) so the agent does this by itself.
+
+---
+
+## ✨ What You Get
+
+| Capability | What it does | Why it matters |
+|---|---|---|
+| **Ranked skeleton map** (`--query`) | BM25F search over paths, symbol names, docstrings and imports; shows signatures with exact `[L18-23]` ranges | The agent finds the right file on the first try (90.7% top-1, 97.9% top-5 on a 97-query eval) instead of `ls -R` and guessing |
+| **Surgical reads** (`--symbol`, `--start/--end`) | Prints one function, class or Markdown section by name | 80–92% fewer tokens when editing inside medium and large files |
+| **Impact check** (`--impact`, `--changed`) | Lists direct and transitive importers, related tests and a risk level | Fewer broken callers the agent never looked at |
+| **Telegraphic memory** (`.cartographer_state.md`) | Objective, progress and decisions in a few dozen tokens | Long tasks survive context compaction and resumes |
+| **Zero-error verification** (`--verify`) | Syntax-checks every changed file with the language's own parser, then lists the project's test/lint commands | No more "Done!" with a hidden syntax error |
+| **Works in every agent** (`install_agents.py`) | Writes the rules for Claude Code, Cursor, Windsurf, Copilot, Codex, Gemini CLI, Cline | One skill, same behaviour everywhere |
+| **Enforcement** (`--enforce`, optional) | Claude Code hooks block whole-file reads of large source files and unverified finishes | Rules can be skipped; hooks cannot |
+
+Languages: Python, JS/TS/JSX/TSX, Go, Rust, Java, Kotlin, C#, Swift, PHP, Ruby, plus Markdown sections.
+
+## 🆚 How It Compares
+
+Cartographer is not the only way to give an agent less, better context. It is the one that is a plain skill: no server, no index to build, no dependencies, and it works inside the agent you already use.
+
+| | Cartographer | Aider repo map | Serena | Repomix |
+|---|---|---|---|---|
+| Approach | Ranked skeleton + line-exact reads, on demand | Repo map built into Aider's prompt | MCP server with language-server symbol tools | Packs the repository into one file |
+| Works in | Any agent that can run a command | Aider only | MCP-capable agents | Any chat (you paste or attach the file) |
+| Setup | `git clone`; Python standard library only | Part of Aider | MCP server + language servers | npm package |
+| Context cost | Only the ranked files and the lines you read | Map sized to a token budget | Per symbol query | Whole repository (optionally compressed) |
+| Task memory and `--verify` | ✅ | — | — | — |
+| Best for | Day-to-day agent coding in big repositories | Aider users | Deep, IDE-like symbol navigation and edits | One-shot questions about a whole small repository |
+
+Use Serena if you want full language-server precision and can run a server. Use Repomix to hand a small repository to a chat model in one go. Use Cartographer when an agent works in your codebase every day and you want it to read less and break less.
+
+---
+
+## ⚡ Install
+
+### One-prompt install
 
 Copy this into your AI agent:
 
@@ -232,6 +312,9 @@ Full agent instructions live in [`SKILL.md`](SKILL.md).
 
 ## 🛠️ CLI Reference
 
+<details>
+<summary>All commands</summary>
+
 ```bash
 # Map
 python3 scripts/map_workspace.py --query "jwt refresh token" --top 10   # ranked, with line ranges
@@ -257,9 +340,14 @@ python3 scripts/checkpoint_manager.py --verify            # git-changed + --file
 python3 scripts/checkpoint_manager.py --clean
 ```
 
+</details>
+
 On Windows use `python` or `py -3` instead of `python3`.
 
 ### What gets analyzed
+
+<details>
+<summary>Languages, ranking, dependencies, entry points, checks, import graph, verification</summary>
 
 | Feature | Coverage |
 |---|---|
@@ -272,6 +360,8 @@ On Windows use `python` or `py -3` instead of `python3`.
 | Surgical `--symbol` / `--find` | Every supported language, qualified `Class.method`; uses the map's own ranges, so the two always agree. Markdown sections too |
 | Verification | Python, JSON, `.ipynb`, TOML (Python 3.11+), Markdown/text UTF-8 built in; JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`) when installed; JSX is reported as not checkable instead of failing. Caret at the failing line, then the project's own checks to run |
 | Ignored | `.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `target`, `vendor`, … plus the root `.gitignore` |
+
+</details>
 
 ---
 
@@ -312,6 +402,9 @@ Prebuilt targets: Windows x64, Linux x64/ARM64 (static musl), macOS Intel/Apple 
 
 ## 📁 Repository Layout
 
+<details>
+<summary>Files and folders</summary>
+
 ```text
 cartographer/
 - SKILL.md                        # Agent instructions (4 Laws), ~1.3k tokens
@@ -324,6 +417,7 @@ cartographer/
 - scripts/hook_guard.py           # Claude Code hooks that enforce the Laws (--enforce)
 - scripts/install_core.py         # Optional Rust engine installer (SHA-256 verified)
 - assets/STATE_TEMPLATE.md        # Template for .cartographer_state.md
+- assets/demo.tape                # VHS script that records the README demo GIF
 - core/                           # Rust engine source (cartographer-core)
 - benchmarks/token_benchmark.py   # Reproduces the token table above
 - benchmarks/ranking_eval.py      # Ranking accuracy (top-1/top-5/MRR), CI-gated
@@ -333,6 +427,8 @@ cartographer/
 - README.md
 - LICENSE
 ```
+
+</details>
 
 ## 🤝 Contributing
 
@@ -348,8 +444,9 @@ cartographer/
 **Releasing:**
 
 1. Keep the version identical in `core/Cargo.toml`, `scripts/map_workspace.py` (`__version__`) and `SKILL.md`.
-2. Set `DEFAULT_REPO` in `scripts/install_core.py`.
-3. Push tag `vX.Y.Z`.
+2. Add the release's section to `CHANGELOG.md`.
+3. Push tag `vX.Y.Z`; the release workflow builds the binaries.
+4. Paste the `CHANGELOG.md` section into the GitHub release notes.
 
 ## 📄 License
 
