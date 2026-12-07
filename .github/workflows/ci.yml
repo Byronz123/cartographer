@@ -85,5 +85,15 @@ jobs:
           python -m unittest discover -s tests -v
           python scripts/map_workspace.py --path . --engine rust --max-tokens 4000
 
+      # The eval corpus is CPython's Lib/ at a fixed tag, so scores never drift with the
+      # runner's Python. Keep the tag in sync with PINNED_TAG in ranking_eval.py.
+      - name: Fetch pinned eval corpus (CPython v3.12.8 Lib/)
+        shell: bash
+        run: |
+          git clone --quiet --depth 1 --branch v3.12.8 --filter=blob:none --sparse \
+            https://github.com/python/cpython "$RUNNER_TEMP/cpython"
+          git -C "$RUNNER_TEMP/cpython" sparse-checkout set Lib
+
       - name: Ranking quality gate (top-1 / top-5 on the eval set)
-        run: python benchmarks/ranking_eval.py --min-top1 0.85 --min-top5 0.95
+        shell: bash
+        run: python benchmarks/ranking_eval.py --stdlib "$RUNNER_TEMP/cpython/Lib" --min-top1 0.85 --min-top5 0.95

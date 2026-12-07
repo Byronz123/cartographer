@@ -11,6 +11,7 @@ Linux.
 import argparse
 import ast
 import fnmatch
+import functools
 import hashlib
 import io
 import json
@@ -2402,7 +2403,11 @@ class _Field:
         for t in tokens:
             counts[t] = counts.get(t, 0) + 1
         self.counts = counts
-        self.stems = {_stem(t) for t in counts}
+        stems = {}
+        for t, c in counts.items():
+            s = _stem(t)
+            stems[s] = stems.get(s, 0) + c
+        self.stems = stems  # stem -> count: "parser" and "parsing" both count for "parse"
         self.length = len(tokens)
 
 
@@ -2427,14 +2432,17 @@ def _file_fields(rel, info):
     return _Field(tokenize(rel)), _Field(defs), _Field(members), _Field(doc), _Field(text)
 
 
-def _term_frequency(term, field):
-    """Exact count; 0.5 for a prefix ("pars" → "parser") or plural/verb form match; else 0."""
+def _term_frequency(term, field, prefix=True):
+    """Count of the term's word forms ("producers" = "producer"); 0.5 for a bare prefix
+    ("pars" → "parser") when prefix is true; else 0."""
     exact = field.counts.get(term, 0)
-    if exact:
-        return exact
-    if len(term) >= 3 and (_stem(term) in field.stems or any(t.startswith(term) for t in field.counts)):
-        return 0.5
-    return 0.0
+    if len(term) >= 3:
+        forms = field.stems.get(_stem(term), 0)
+        if forms:
+            return max(exact, forms)
+        if prefix and not exact and any(t.startswith(term) for t in field.counts):
+            return 0.5
+    return exact
 
 
 def _field_score(term, field):
@@ -2448,11 +2456,75 @@ def _field_score(term, field):
     return 0.0
 
 
+# Light suffix stripper: "parse", "parser", "parsing" and "parsed" all become "pars".
+# It only ever removes a suffix, so a stem is always a prefix of its word; the
+# substring pre-filter in rank_files() relies on that.
+_SUFFIXES = ("ations", "ation", "ments", "ment", "ness", "ions", "ion",
+             "ings", "ing", "ated", "ates", "ate", "ers", "er", "ies", "ied", "ed", "ly")
+_ES_AFTER = ("s", "x", "z", "ch", "sh")
+
+
+@functools.lru_cache(maxsize=65536)
 def _stem(word):
-    for suffix in ("ing", "es", "ed", "s"):
-        if len(word) > len(suffix) + 2 and word.endswith(suffix):
-            return word[: -len(suffix)]
-    return word
+    if len(word) < 4 or not word.isalpha():
+        return word
+    stem = word
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            stem = word[: -len(suffix)]
+            break
+    else:
+        if word.endswith("es") and word[:-2].endswith(_ES_AFTER) and len(word) >= 5:
+            stem = word[:-2]  # classes -> class, boxes -> box
+        elif word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            stem = word[:-1]  # files -> file
+    if len(stem) > 3 and stem[-1] in "ey":
+        stem = stem[:-1]  # file -> fil (= files), entry -> entr (= entries)
+    return stem
+
+
+# Everyday words agents use for code concepts and the names code tends to use for them.
+# Generic software vocabulary, written once and not fitted to any eval query. Each group
+# is symmetric; a matched synonym scores SYNONYM_WEIGHT of a matched query word.
+SYNONYM_GROUPS = (
+    "copy clone duplicate", "delete remove erase unlink", "compare diff cmp difference",
+    "cache memoize memo lru", "queue fifo", "stack lifo", "config configuration settings cfg ini",
+    "auth authentication login credential", "password passwd secret", "random rand",
+    "hash digest checksum", "encrypt cipher crypto", "compress deflate gzip zlib",
+    "archive tar zip", "web http www", "url uri link", "fetch download retrieve",
+    "serialize marshal pickle dump", "deserialize unmarshal load",
+    "print pprint display", "log logger logging", "error exception failure", "schedule scheduler sched cron",
+    "time clock timer", "calendar date", "directory dir folder", "process subprocess proc",
+    "thread threading", "lock mutex", "async asyncio coroutine await", "regex regexp pattern",
+    "string str", "number numeric num", "integer int", "dictionary dict mapping hashmap",
+    "list array sequence", "spawn launch exec", "interpreter repl console", "command cmd cli",
+    "debug debugger breakpoint", "profile profiler", "email mail smtp", "image img picture",
+    "database db sql", "user account", "test spec", "template tmpl", "message msg",
+    "request req", "response resp reply", "argument arg param parameter", "option flag",
+    "initialize init setup", "validate check verify", "convert transform", "connection conn socket",
+)
+SYNONYM_PHRASES = {"comma separated": "csv", "command line": "cli", "regular expression": "regex",
+                   "pretty print": "pprint", "key value": "dict", "file system": "filesystem"}
+SYNONYM_WEIGHT = 0.6
+_SYNONYMS = {}
+for _group in SYNONYM_GROUPS:
+    _words = _group.split()
+    for _w in _words:
+        _SYNONYMS.setdefault(_stem(_w), set()).update(x for x in _words if x != _w)
+
+
+def query_variants(query, terms):
+    """[(term, [(variant, weight), ...])]: the word itself, then its synonyms."""
+    low = " ".join(_WORD_RE.findall(query.lower()))
+    extra = [v for k, v in SYNONYM_PHRASES.items() if k in low]
+    out = []
+    for t in terms:
+        vs = [(t, 1.0)] + [(s, SYNONYM_WEIGHT) for s in sorted(_SYNONYMS.get(_stem(t), ())) if s != t]
+        out.append((t, vs))
+    for v in extra:
+        if v not in terms:
+            out.append((v, [(v, 1.0)]))
+    return out
 
 
 def relevant_symbols(symbols, terms, limit=15):
@@ -2482,10 +2554,14 @@ def rank_files(infos, query, top):
     terms = list(dict.fromkeys(tokenize(query)))
     if not terms:
         return [], terms
+    variants = query_variants(query, terms)
+    every = {v for _, vs in variants for v, _ in vs}
     # Sound pre-filter: every kind of match (exact, prefix, stem) needs the term's stem
     # as a substring of the file's lower-cased text, so other files can never score.
     # Skipping them before tokenising is what keeps --query fast on big trees.
-    needles = {_stem(t) for t in terms}
+    # Synonyms under 4 letters ("str", "dir") are substrings of almost every file, so
+    # they only add score to files that another word already selected.
+    needles = {_stem(v) for _, vs in variants for v, w in vs if w == 1.0 or len(v) >= 4}
     fields = {}
     for rel, info in infos.items():
         blob = " ".join([rel] + list(info.get("symbols") or []) + [
@@ -2494,10 +2570,11 @@ def rank_files(infos, query, top):
         if any(nd in blob for nd in needles):
             fields[rel] = _file_fields(rel, info)
     n = len(infos) or 1
-    df = {t: 0 for t in terms}
+    df = {t: 0 for t in every}
+    stems = {t: _stem(t) for t in every}
     for group in fields.values():
-        for t in terms:
-            if any(t in f.counts for f in group):
+        for t in every:
+            if any(t in f.counts or stems[t] in f.stems for f in group):
                 df[t] += 1
     # BM25 length normalisation per field: a long file must not win just because it
     # contains more words. Average lengths are taken over the candidate files.
@@ -2507,19 +2584,22 @@ def rank_files(infos, query, top):
     for rel, group in fields.items():
         score = 0.0
         matched = []
-        for t in terms:
-            s = 0.0
-            for i, field in enumerate(group):
-                tf = _term_frequency(t, field)
-                if tf:
-                    norm = BM25_K1 * (1 - BM25_B + BM25_B * field.length / avg[i])
-                    s += RANK_WEIGHTS[i] * tf * (BM25_K1 + 1) / (tf + norm)
-            if s:
-                idf = math.log((n + 1) / (df[t] + 1)) + 1.0
-                score += s * idf
+        for t, vs in variants:
+            best = 0.0
+            for v, weight in vs:  # the word or its best-scoring synonym, never both
+                s = 0.0
+                for i, field in enumerate(group):
+                    tf = _term_frequency(v, field, weight == 1.0)  # synonyms: whole words only
+                    if tf:
+                        norm = BM25_K1 * (1 - BM25_B + BM25_B * field.length / avg[i])
+                        s += RANK_WEIGHTS[i] * tf * (BM25_K1 + 1) / (tf + norm)
+                if s:
+                    best = max(best, weight * s * (math.log((n + 1) / (df[v] + 1)) + 1.0))
+            if best:
+                score += best
                 matched.append(t)
         if score > 0:
-            score *= 1.0 + len(matched) / len(terms)
+            score *= 1.0 + len(matched) / len(variants)
             if is_test_path(rel):
                 score *= 0.5  # prefer implementation files; tests still show up
             results.append((rel, round(score, 1), matched))

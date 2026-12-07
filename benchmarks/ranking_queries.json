@@ -1,5 +1,5 @@
 {
- "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = the running Python's Lib folder without site-packages; 'repo' = this repository. Queries with kind=concept describe the task without naming the module. kind=holdout: concept queries never used for tuning (generalization check).",
+ "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = CPython's Lib folder without site-packages (reference: v3.12.8 via --stdlib; else the running Python's); 'repo' = this repository. Queries with kind=concept describe the task without naming the module. kind=holdout: concept queries never used for tuning (generalization check). Holdout misses are hidden by --verbose so tuning cannot see them; --show-holdout prints them.",
  "queries": [
   {
    "corpus": "stdlib",
@@ -728,6 +728,338 @@
    "expect": [
     "trace.py",
     "bdb.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "compare two directory trees for differences",
+   "expect": [
+    "filecmp.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "read and write zip archives",
+   "expect": [
+    "zipfile/__init__.py",
+    "zipfile.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "random sampling and shuffling of sequences",
+   "expect": [
+    "random.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "arbitrary precision decimal arithmetic",
+   "expect": [
+    "decimal.py",
+    "_pydecimal.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "rational number fractions",
+   "expect": [
+    "fractions.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "average and spread of numeric data",
+   "expect": [
+    "statistics.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "generate unique identifiers",
+   "expect": [
+    "uuid.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "secure random tokens for passwords",
+   "expect": [
+    "secrets.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "thread safe fifo between producers and consumers",
+   "expect": [
+    "queue.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "spawn child processes and capture their output",
+   "expect": [
+    "subprocess.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "copy and move whole directory trees",
+   "expect": [
+    "shutil.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "read comma separated rows from a spreadsheet export",
+   "expect": [
+    "csv.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "fetch a web page over http",
+   "expect": [
+    "urllib/request.py",
+    "http/client.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "cache results of expensive function calls",
+   "expect": [
+    "functools.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "interactive line oriented command interpreter",
+   "expect": [
+    "cmd.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "show differences between two texts as a unified patch",
+   "expect": [
+    "difflib.py"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "detect image type from header bytes",
+   "expect": [
+    "imghdr.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "print the call stack when an exception happens",
+   "expect": [
+    "traceback.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "locks and conditions for concurrent threads",
+   "expect": [
+    "threading.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "parse and build xml documents as element trees",
+   "expect": [
+    "xml/etree/ElementTree.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "serve files over http from the current directory",
+   "expect": [
+    "http/server.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "insert into a sorted list keeping order",
+   "expect": [
+    "bisect.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "transfer files with ftp",
+   "expect": [
+    "ftplib.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "read tar archives with compression",
+   "expect": [
+    "tarfile.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "compress a file stream with deflate",
+   "expect": [
+    "gzip.py",
+    "zipfile/__init__.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "pause execution and step through code in a debugger",
+   "expect": [
+    "pdb.py",
+    "bdb.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "find which functions take the most time",
+   "expect": [
+    "cProfile.py",
+    "profile.py",
+    "pstats.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "named constant members grouped in a class",
+   "expect": [
+    "enum.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "immutable record types with named fields",
+   "expect": [
+    "collections/__init__.py",
+    "typing.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "abstract base classes for containers",
+   "expect": [
+    "collections/abc.py",
+    "_collections_abc.py",
+    "abc.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "dispatch a function by argument type",
+   "expect": [
+    "functools.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "context manager that suppresses exceptions",
+   "expect": [
+    "contextlib.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "event loop for asynchronous coroutines",
+   "expect": [
+    "asyncio/base_events.py",
+    "asyncio/events.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "get the source code of a live object",
+   "expect": [
+    "inspect.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "convert between ip address strings and networks",
+   "expect": [
+    "ipaddress.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "split python source into tokens",
+   "expect": [
+    "tokenize.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "format numbers with locale conventions",
+   "expect": [
+    "locale.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "escape strings for safe html output",
+   "expect": [
+    "html/__init__.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "manage a pool of worker processes",
+   "expect": [
+    "multiprocessing/pool.py",
+    "concurrent/futures/process.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "stdlib",
+   "query": "read stored mail folders",
+   "expect": [
+    "mailbox.py"
    ],
    "kind": "holdout"
   }
