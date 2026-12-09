@@ -191,18 +191,18 @@ Tokens ≈ characters ÷ 4 on both sides.
 
 | Scenario | Before: whole files | After: Cartographer | Saved | Target in top 10 |
 |---|---|---|---|---|
-| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,575 | 1,190 | **94%** | ✅ |
+| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,575 | 1,242 | **94%** | ✅ |
 | Fix argparse help formatting (`argparse.py`) | 28,576 | 2,872 | **90%** | ✅ |
-| Edit email header folding (2 files in `email/`) | 35,052 | 3,953 | **89%** | ✅ |
-| Fix JSON decoding of NaN (small `json/decoder.py`) | 3,396 | 1,612 | **53%** | ✅ |
-| **All 4 edit tasks together** | 86,601 | 9,628 | **89%** | |
+| Edit email header folding (2 files in `email/`) | 35,052 | 4,191 | **88%** | ✅ |
+| Fix JSON decoding of NaN (small `json/decoder.py`) | 3,396 | 1,666 | **51%** | ✅ |
+| **All 4 edit tasks together** | 86,601 | 9,971 | **88%** | |
 | First look at the `email` package (all source vs map) | 98,522 | 2,441 | **98%** | n/a |
 | First look at this repository (all source vs map) | 123,556 | 2,484 | **98%** | n/a |
 
 **Take-aways.**
 
-- Savings grow with file size: 89–94% when editing inside medium and large files, 89% over all four edit tasks, and 98% for first-look exploration.
-- The small JSON file saves 53%: the function that has to change is a quarter of the file, and it is read whole. Cartographer never trims code the agent needs to see.
+- Savings grow with file size: 88–94% when editing inside medium and large files, 88% over all four edit tasks, and 98% for first-look exploration. Reads include the `# Calls into project code` list.
+- The small JSON file saves 51%: the function that has to change is a quarter of the file, and it is read whole. Cartographer never trims code the agent needs to see.
 - Small files save less; SKILL.md allows reading files of 120 lines or fewer normally.
 - Accuracy: in every scenario the file that had to change was ranked in the top 10. In a stress test on 2,775 real Python files (37,715 symbols), every reported `[L…]` range started on its `def`/`class`/decorator line.
 - The exploration rows compare against reading every source file. The map is a capped overview (`--max-chars 12000`), not a full copy. When a repository is too big for the budget, the map reduces per-file detail (25 → 3 symbols) instead of dropping files.
@@ -335,6 +335,7 @@ python3 scripts/map_workspace.py --json                                 # machin
 python3 scripts/surgical_read.py --file app/billing.py --start 18 --end 23   # ±5 context by default
 python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice.total
 python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice    # class over 150 lines: outline (--full: whole)
+# every read ends with the project functions the code calls, with [La-b] and signature (--no-calls: off)
 python3 scripts/surgical_read.py --file web/app.ts --symbol render --context 0
 python3 scripts/surgical_read.py --file docs/guide.md --symbol "Installation"
 

@@ -48,7 +48,8 @@ Run from the project root: `python3 "{skill}/scripts/<tool>.py"` (Windows: `pyth
 5. **Before saying done:** `checkpoint_manager.py --verify` must pass; then run its `Next:` checks.
    On errors use only the first root-cause lines.
 6. **Save tokens, never correctness.** Read the full range of what you edit; not in the map ≠ not
-   in the code (`--find`/`--refs` first). Answer with everything the user needs (result, `path:La-b`,
+   in the code (`--find`/`--refs` first). Before the first edit, plan in ≤3 lines from code you read:
+   where (`path:La-b`), why (root cause), what breaks (callers, tests). Answer with everything the user needs (result, `path:La-b`,
    check results, failures, risks) and drop only padding: no recap, no pasted code or full logs.
 
 Full rules: `{skill}/SKILL.md`."""

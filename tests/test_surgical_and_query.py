@@ -269,6 +269,60 @@ class TestSurgicalRead(TempProject):
         self.assertEqual(code, 1)
         self.assertIn("binary", out)
 
+    def calls_project(self):
+        self.write("app/errors.py", "class ParseError(Exception):\n    \"\"\"Bad input.\"\"\"\n")
+        self.write("app/util.py", "def clean(text):\n    \"\"\"Strip and lower.\"\"\"\n    return text.strip().lower()\n\n"
+                   "def append(x):\n    return x\n")
+        self.write("app/core.py",
+                   "from app import errors\n"
+                   "from app.util import clean\n"
+                   "\n"
+                   "class Parser:\n"
+                   "    def helper(self, s):\n"
+                   "        return s\n"
+                   "\n"
+                   "    def run(self, text, out):\n"
+                   "        # clean(text) in a comment does not count\n"
+                   "        value = clean(text)\n"
+                   "        out.append(value)\n"
+                   "        name = 'helper(x)'\n"
+                   "        if not value.startswith('a'):\n"
+                   "            raise errors.ParseError(value)\n"
+                   "        return self.helper(value)\n")
+
+    def test_calls_into_project_code(self):
+        self.calls_project()
+        code, out, _ = run_main(surgical_read, ["--file", str(self.root / "app/core.py"), "--symbol", "Parser.run"])
+        self.assertEqual(code, 0)
+        calls = out.split("# Calls into project code", 1)[1]
+        self.assertIn("app/util.py [L1-3] def clean(text) — Strip and lower.", calls)
+        self.assertIn("app/errors.py [L1-2] class ParseError(Exception)", calls)  # module.Name(...)
+        self.assertIn("Parser.helper → this file [L5-6]", calls)  # self.helper(...)
+        self.assertNotIn("append", calls)  # out.append(...): a list method, never guessed
+        self.assertNotIn("startswith", calls)
+
+    def test_no_calls_flag_and_unknown_language(self):
+        self.calls_project()
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / "app/core.py"), "--symbol", "Parser.run", "--no-calls"])
+        self.assertNotIn("# Calls into project code", out)
+        self.write("notes.txt", "run(x)\n")
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / "notes.txt"), "--start", "1"])
+        self.assertNotIn("# Calls", out)
+
+    def test_calls_in_javascript(self):
+        self.write("web/api.js", "export function fetchUser(id) {\n  return id;\n}\n")
+        self.write("web/view.js",
+                   "import { fetchUser } from './api.js';\n"
+                   "function show(id) {\n"
+                   "  // fetchUser(0) in a comment\n"
+                   "  const s = 'fetchUser(1)';\n"
+                   "  return [fetchUser(id)].map(String);\n"
+                   "}\n")
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / "web/view.js"), "--symbol", "show"])
+        calls = out.split("# Calls into project code", 1)[1]
+        self.assertIn("web/api.js [L1-3]", calls)
+        self.assertNotIn("map", calls)
+
     def big_class(self):
         body = ["class Big:", '    """A big class."""', "    LIMIT = 3", ""]
         for i in range(8):
