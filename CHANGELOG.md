@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Agent benchmark** (`benchmarks/agent_bench/`): measures the agent, not the tools. Claude Code runs headless on 9 real tasks in pinned `more-itertools` and `tomli` checkouts (7 planted bugs, 1 feature, 1 cross-file rename) under `baseline`, `skill`, `rules` and `enforce`.
+  - Each run gets a fresh copy and an empty Claude Code config folder, so the user's own skills, plugins and hooks never take part.
+  - A hidden test plus the project's whole suite decide whether the task was solved.
+  - It records cost, context tokens summed over every API call, turns, whole reads of large files and whether Cartographer was used.
+  - `--validate` proves every task offline; `--dry-run` shows the plan; `--report` prints the comparison. No results are published yet.
+
 ## 1.8.1 — Every caller, better plain-language search
 
 - **`--refs NAME`: every use of a function, class or method.** `--find` says where a name is defined and `--impact` which files depend on a file; `--refs Invoice.total` lists the exact lines that call or use it, before you change its signature.

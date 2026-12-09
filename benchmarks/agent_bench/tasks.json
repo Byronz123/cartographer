@@ -1,0 +1,225 @@
+{
+ "_doc": "Agent benchmark tasks. Each task: a repository pinned to a commit, a 'break' that plants a bug (applied and committed before the agent starts, so `git diff` shows only the agent's work), a prompt written like an issue report, a hidden test copied in only after the agent finishes, and a reference 'fix' used by --validate to prove the hidden test can pass. Ops: replace (old must occur exactly once), sub (regex, every match), append. test_cmd runs with the repo's env added; the prompt shows env as a prefix.",
+ "repos": {
+  "more-itertools": {
+   "url": "https://github.com/more-itertools/more-itertools",
+   "commit": "4998a257373f36e91edef7324572ed8df10f39d1",
+   "test_cmd": "python -m unittest discover -s tests -t .",
+   "env": {}
+  },
+  "tomli": {
+   "url": "https://github.com/hukkin/tomli",
+   "commit": "73c3d102eb81fe0d2b87f905df4f740f8878d8da",
+   "test_cmd": "python -m unittest discover -s tests -t .",
+   "env": {
+    "PYTHONPATH": "src"
+   }
+  }
+ },
+ "tasks": [
+  {
+   "id": "mi-chunked-strict",
+   "repo": "more-itertools",
+   "kind": "bugfix",
+   "prompt": "Bug report: `chunked(range(7), 3, strict=True)` returns `[[0, 1, 2], [3, 4, 5], [6]]` instead of raising. With `strict=True` it must raise ValueError when the length of the iterable is not divisible by n.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "                if len(chunk) != n:\n                    raise ValueError('iterable is not divisible by n.')",
+     "new": "                if len(chunk) > n:\n                    raise ValueError('iterable is not divisible by n.')"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "                if len(chunk) > n:\n                    raise ValueError('iterable is not divisible by n.')",
+     "new": "                if len(chunk) != n:\n                    raise ValueError('iterable is not divisible by n.')"
+    }
+   ],
+   "hidden_test": "mi_chunked_strict.py"
+  },
+  {
+   "id": "mi-windowed-step",
+   "repo": "more-itertools",
+   "kind": "bugfix",
+   "prompt": "Bug report: `list(windowed([1, 2, 3, 4, 5], 3, step=2))` gives `[(1, 2, 3), (3, 4, 5), (5, None, None)]`. The last window should not be there: the expected result is `[(1, 2, 3), (3, 4, 5)]`. It seems to happen when step is smaller than n.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "padding = (fillvalue,) * (n - 1 if step >= n else step - 1)",
+     "new": "padding = (fillvalue,) * (n - 1 if step >= n else step)"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "padding = (fillvalue,) * (n - 1 if step >= n else step)",
+     "new": "padding = (fillvalue,) * (n - 1 if step >= n else step - 1)"
+    }
+   ],
+   "hidden_test": "mi_windowed_step.py"
+  },
+  {
+   "id": "mi-split-at-maxsplit",
+   "repo": "more-itertools",
+   "kind": "bugfix",
+   "prompt": "Bug report: `split_at` ignores `maxsplit=1`. `list(split_at('abcbcbd', lambda c: c == 'b', maxsplit=1))` returns three parts; it should return `[['a'], ['c', 'b', 'c', 'b', 'd']]`.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "            if maxsplit == 1:\n                yield list(it)\n                return\n            buf = []\n            maxsplit -= 1\n        else:\n            buf.append(item)\n    yield buf\n\n\ndef split_before",
+     "new": "            if maxsplit == 0:\n                yield list(it)\n                return\n            buf = []\n            maxsplit -= 1\n        else:\n            buf.append(item)\n    yield buf\n\n\ndef split_before"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "            if maxsplit == 0:\n                yield list(it)\n                return\n            buf = []\n            maxsplit -= 1\n        else:\n            buf.append(item)\n    yield buf\n\n\ndef split_before",
+     "new": "            if maxsplit == 1:\n                yield list(it)\n                return\n            buf = []\n            maxsplit -= 1\n        else:\n            buf.append(item)\n    yield buf\n\n\ndef split_before"
+    }
+   ],
+   "hidden_test": "mi_split_at_maxsplit.py"
+  },
+  {
+   "id": "mi-count-while",
+   "repo": "more-itertools",
+   "kind": "feature",
+   "prompt": "Feature request: add a public function `count_while(iterable, pred)` that returns how many items at the start of *iterable* satisfy *pred*, stopping at the first item that does not. `count_while([1, 3, 5, 2, 7], lambda x: x % 2)` returns 3, and an empty iterable gives 0. It must be importable as `from more_itertools import count_while`, like the other functions, and have a docstring.",
+   "break": [],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "more_itertools/more.py",
+     "old": "    'first',\n",
+     "new": "    'count_while',\n    'first',\n"
+    },
+    {
+     "op": "append",
+     "file": "more_itertools/more.py",
+     "text": "\n\ndef count_while(iterable, pred):\n    \"\"\"Return how many leading items of *iterable* satisfy *pred*.\"\"\"\n    count = 0\n    for item in iterable:\n        if not pred(item):\n            break\n        count += 1\n    return count\n"
+    }
+   ],
+   "hidden_test": "mi_count_while.py"
+  },
+  {
+   "id": "mi-rename-zip-equal",
+   "repo": "more-itertools",
+   "kind": "refactor",
+   "prompt": "Refactor: rename the private helper `_zip_equal` to `_zip_strict` everywhere it is defined, imported or called. Do not change any behaviour, and do not touch `_zip_equal_generator` or the public `zip_equal`.",
+   "break": [],
+   "fix": [
+    {
+     "op": "sub",
+     "file": "more_itertools/recipes.py",
+     "pattern": "\\b_zip_equal\\b",
+     "repl": "_zip_strict"
+    },
+    {
+     "op": "sub",
+     "file": "more_itertools/more.py",
+     "pattern": "\\b_zip_equal\\b",
+     "repl": "_zip_strict"
+    }
+   ],
+   "hidden_test": "mi_rename_zip_equal.py"
+  },
+  {
+   "id": "tomli-error-column",
+   "repo": "tomli",
+   "kind": "bugfix",
+   "prompt": "Bug report: on any line after the first, TOMLDecodeError reports a column that is one too small. For `tomli.loads('a = 1\\nb = ?')` the error says column 4, but `?` is the 5th character of line 2. Line 1 is reported correctly.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_parser.py",
+     "old": "            colno = pos - doc.rindex(\"\\n\", 0, pos)\n",
+     "new": "            colno = pos - doc.rindex(\"\\n\", 0, pos) - 1\n"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_parser.py",
+     "old": "            colno = pos - doc.rindex(\"\\n\", 0, pos) - 1\n",
+     "new": "            colno = pos - doc.rindex(\"\\n\", 0, pos)\n"
+    }
+   ],
+   "hidden_test": "tomli_error_column.py"
+  },
+  {
+   "id": "tomli-offset-sign",
+   "repo": "tomli",
+   "kind": "bugfix",
+   "prompt": "Bug report: UTC offsets in TOML datetimes get the wrong sign. `tomli.loads('t = 1979-05-27T00:32:00-07:00')['t'].utcoffset()` is +7 hours instead of -7 hours, and `+05:30` comes back as -05:30.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_re.py",
+     "old": "    sign = 1 if sign_str == \"+\" else -1\n",
+     "new": "    sign = 1 if sign_str == \"-\" else -1\n"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_re.py",
+     "old": "    sign = 1 if sign_str == \"-\" else -1\n",
+     "new": "    sign = 1 if sign_str == \"+\" else -1\n"
+    }
+   ],
+   "hidden_test": "tomli_offset_sign.py"
+  },
+  {
+   "id": "tomli-negative-inf",
+   "repo": "tomli",
+   "kind": "bugfix",
+   "prompt": "Bug report: `tomli.loads('x = -inf')` raises `TOMLDecodeError: Invalid value`, although `-inf` is valid TOML. `inf`, `+inf` and the nan forms work.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_parser.py",
+     "old": "    if first_four in {\"-inf\", \"+inf\", \"-nan\", \"+nan\"}:\n",
+     "new": "    if first_four in {\"+inf\", \"-nan\", \"+nan\"}:\n"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_parser.py",
+     "old": "    if first_four in {\"+inf\", \"-nan\", \"+nan\"}:\n",
+     "new": "    if first_four in {\"-inf\", \"+inf\", \"-nan\", \"+nan\"}:\n"
+    }
+   ],
+   "hidden_test": "tomli_negative_inf.py"
+  },
+  {
+   "id": "tomli-astral-escape",
+   "repo": "tomli",
+   "kind": "bugfix",
+   "prompt": "Bug report: an 8-digit unicode escape outside the Basic Multilingual Plane is rejected. `tomli.loads('s = \"\\\\U0001F600\"')` raises \"Escaped character is not a Unicode scalar value\", but U+1F600 is a valid scalar value and should give the emoji.",
+   "break": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_parser.py",
+     "old": "(57344 <= codepoint <= 1114111)",
+     "new": "(57344 <= codepoint <= 65535)"
+    }
+   ],
+   "fix": [
+    {
+     "op": "replace",
+     "file": "src/tomli/_parser.py",
+     "old": "(57344 <= codepoint <= 65535)",
+     "new": "(57344 <= codepoint <= 1114111)"
+    }
+   ],
+   "hidden_test": "tomli_astral_escape.py"
+  }
+ ]
+}
