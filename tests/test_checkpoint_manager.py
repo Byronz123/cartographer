@@ -188,5 +188,57 @@ class TestVerify(CheckpointCase):
             self.assertIn("git not available", out)
 
 
+@unittest.skipUnless(HAS_GIT, "git not installed")
+class TestReview(CheckpointCase):
+    def base(self):
+        self.write("app/calc.py", "def total(a, b):\n    return a + b\n")
+        self.write("app/report.py", "from app.calc import total\n\ndef report():\n    return total(1, 2)\n")
+        self.write("tests/test_calc.py", "from app.calc import total\n\ndef test_total():\n    assert total(1, 2) == 3\n")
+        self.init_git()
+
+    def test_flags_callers_and_suggestions(self):
+        self.base()
+        self.write("app/calc.py", "def total(a, b, rate=1):\n"
+                                  "    # TODO: rounding\n"
+                                  "    breakpoint()\n"
+                                  "    try:\n        return (a + b) * rate\n    except:\n        return 0\n"
+                                  "\nAPI_KEY = \"sk-live-abcdef1234567890\"\n")
+        code, out, _ = self.cm("--verify")
+        self.assertEqual(code, 0)
+        self.assertIn("app/calc.py:L2 new TODO/FIXME", out)
+        self.assertIn("app/calc.py:L3 debugger left in", out)
+        self.assertIn("app/calc.py:L6 error swallowed", out)
+        self.assertIn("app/calc.py:L9 possible hard-coded secret", out)
+        self.assertNotIn("abcdef1234567890", out)  # the secret itself is never printed
+        self.assertIn("`total` [L1] signature line changed; uses in unchanged files: app/report.py:L1", out)
+        self.assertIn("Suggestions to offer the user", out)
+        self.assertIn("Tests for `app/calc.py` unchanged", out)
+
+    def test_clean_change_and_strings_do_not_flag(self):
+        self.base()
+        self.write("app/calc.py", "def total(a, b):\n"
+                                  "    msg = 'TODO: breakpoint() in a string is not a task'\n"
+                                  "    return a + b\n")
+        _, out, _ = self.cm("--verify")
+        self.assertIn("no red flags", out)
+        self.assertNotIn("signature line changed", out)  # body change keeps the contract
+
+    def test_decorated_signature_change_is_found(self):
+        self.write("app/calc.py", "import functools\n\n@functools.lru_cache\ndef total(a, b):\n    return a + b\n")
+        self.write("app/report.py", "from app.calc import total\n\ndef report():\n    return total(1, 2)\n")
+        self.init_git()
+        self.write("app/calc.py", "import functools\n\n@functools.lru_cache\ndef total(a, b, c):\n    return a + b + c\n")
+        _, out, _ = self.cm("--verify")
+        self.assertIn("`total` [L4] signature line changed; uses in unchanged files: app/report.py:L1", out)
+
+    def test_new_file_and_no_review_flag(self):
+        self.base()
+        self.write("app/extra.py", "def helper():\n    return 1\n")
+        _, out, _ = self.cm("--verify")
+        self.assertIn("No test imports `app/extra.py`", out)
+        _, out, _ = self.cm("--verify", "--no-review")
+        self.assertNotIn("Review of your diff", out)
+
+
 if __name__ == "__main__":
     unittest.main()

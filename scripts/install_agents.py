@@ -45,12 +45,14 @@ Run from the project root: `python3 "{skill}/scripts/<tool>.py"` (Windows: `pyth
    (or `--refs Name` for every use of one function), then fix every caller it lists.
 4. **Memory for long tasks** (more than 5 steps or 3+ files): `checkpoint_manager.py --init`,
    then `--update --done ... --next ...` in telegraph style; after context compaction run `--status` first.
-5. **Before saying done:** `checkpoint_manager.py --verify` must pass; then run its `Next:` checks.
-   On errors use only the first root-cause lines.
+5. **Before saying done:** `checkpoint_manager.py --verify` must pass; fix or explain each `⚠` in its
+   review of your diff; then run its `Next:` checks. On errors use only the first root-cause lines.
 6. **Save tokens, never correctness.** Read the full range of what you edit; not in the map ≠ not
    in the code (`--find`/`--refs` first). Before the first edit, plan in ≤3 lines from code you read:
-   where (`path:La-b`), why (root cause), what breaks (callers, tests). Answer with everything the user needs (result, `path:La-b`,
-   check results, failures, risks) and drop only padding: no recap, no pasted code or full logs.
+   where (`path:La-b`), why (root cause), what breaks (callers, tests).
+7. **Answer short, not shallow.** Result, `path:La-b`, root cause and why the fix works, check
+   results, failures, risks; drop only padding (no recap, no pasted code or full logs). End with ≤3
+   suggestions grounded in the code; offer them, never do them unasked.
 
 Full rules: `{skill}/SKILL.md`."""
 

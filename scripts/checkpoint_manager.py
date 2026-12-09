@@ -522,7 +522,162 @@ def verify_file(path):
     return "skip", "no validator for this type"
 
 
-def cmd_verify(root, extra_files, use_git=True):
+# --------------------------------------------------------------------------- #
+# Self-review of the diff: what to fix or mention before answering
+# --------------------------------------------------------------------------- #
+_JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
+REVIEW_FLAGS = [  # (regex, message, extensions or None for every text file)
+    (re.compile(r"^(<{7}|>{7})( |$)|^={7}$"), "merge conflict marker", None),
+    (re.compile(r"\bbreakpoint\(\)|\bpdb\.set_trace\(|^\s*import i?pdb\b"), "debugger left in", {".py", ".pyw"}),
+    (re.compile(r"(^|[;{}\s])debugger\s*;?\s*$"), "debugger left in", _JS),
+    (re.compile(r"\bconsole\.log\("), "console.log left in? (fine if intended)", _JS),
+    (re.compile(r"\bdbg!\("), "dbg! left in", {".rs"}),
+    (re.compile(r"\b(binding\.pry|byebug)\b"), "debugger left in", {".rb"}),
+    (re.compile(r"\bvar_dump\(|\bdd\("), "debug dump left in", {".php"}),
+    (re.compile(r"^\s*except\s*:|except\s+(BaseException|Exception)\s*(as\s+\w+\s*)?:\s*pass\b"),
+     "error swallowed (bare except / except: pass)", {".py", ".pyw"}),
+    (re.compile(r"\bcatch\s*\([^)]*\)\s*\{\s*\}"), "error swallowed (empty catch)", _JS | {".java", ".kt", ".cs", ".php"}),
+    (re.compile(r"\b(it|describe|test)\.only\(|\b(fit|fdescribe)\("), "focused test left in (.only)", _JS),
+    # only in a comment: the word inside a string (a pattern, a message) is not a task left open
+    (re.compile(r"(#|//|/\*|<!--|^\s*\*|^\s*--)[^'\"]*\b(TODO|FIXME|XXX)\b"), "new TODO/FIXME", "code"),
+    (re.compile(r"(?i)\b(api[_-]?key|secret|passw(or)?d|token)\w*\s*[:=]\s*['\"][^'\"\s]{12,}['\"]"),
+     "possible hard-coded secret", None),
+]
+REVIEW_MAX = 10
+_STRING_LIT = re.compile(r"""(['"`])(?:\\.|(?!\1).)*\1""")
+RAW_TEXT_FLAGS = {"merge conflict marker", "possible hard-coded secret"}  # these need the strings
+REVIEW_TEXT_EXTS = VERIFY_CODE_EXTS | {".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env", ".sh", ".md"}
+
+
+def added_lines(root, targets):
+    """({rel: {line: text}}, new files): lines added or changed vs HEAD; new files count whole."""
+    out, new = {}, set()
+    tracked = [t for t in targets if (root / t).is_file()]
+    diff = map_workspace.run_git(root, ["diff", "-U0", "--no-color", "--no-ext-diff", "--relative",
+                                        "HEAD", "--"] + tracked) if tracked else ""
+    if diff is None:
+        diff = ""
+    cur, n = None, 0
+    seen = set()
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].strip()
+            cur = path[2:] if path.startswith("b/") else None
+            if cur:
+                seen.add(cur)
+                out.setdefault(cur, {})
+        elif line.startswith("@@") and cur:
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            n = int(m.group(1)) if m else 0
+        elif cur and line.startswith("+") and not line.startswith("+++"):
+            out[cur][n] = line[1:]
+            n += 1
+    for t in tracked:  # untracked or no HEAD yet: every line is new
+        if t not in seen and map_workspace.run_git(root, ["ls-files", "--error-unmatch", "--", t]) is None:
+            text = map_workspace.read_text(root / t) or ""
+            out[t] = {i: l for i, l in enumerate(text.splitlines(), 1)}
+            new.add(t)
+    return out, new
+
+
+def _flag_applies(exts, ext):
+    if exts is None:
+        return ext in REVIEW_TEXT_EXTS or ext == ""
+    if exts == "code":
+        return ext in VERIFY_CODE_EXTS
+    return ext in exts
+
+
+def review_report(root, targets):
+    """Red flags in the added lines, callers a signature change left behind, and suggestions
+    grounded in the diff. Every line names a file and line, so it can be checked."""
+    added, new_files = added_lines(root, targets)
+    flags, todo_count = [], 0
+    for rel, rows in added.items():
+        ext = Path(rel).suffix.lower()
+        for n, text in sorted(rows.items()):
+            code = _STRING_LIT.sub("''", text) if ext in VERIFY_CODE_EXTS else text
+            for pat, msg, exts in REVIEW_FLAGS:
+                if _flag_applies(exts, ext) and pat.search(text if msg in RAW_TEXT_FLAGS else code):
+                    todo_count += msg == "new TODO/FIXME"
+                    shown = text.strip()
+                    shown = shown if len(shown) <= 70 else shown[:69] + "…"
+                    if msg == "possible hard-coded secret":
+                        shown = re.sub(r"(['\"])[^'\"]{4}([^'\"]*)\1", r"\1****\1", shown)
+                    flags.append(f"  ⚠ {rel}:L{n} {msg}: `{shown}`")
+                    break
+    code = [t for t in added if Path(t).suffix.lower() in VERIFY_CODE_EXTS and (root / t).is_file()]
+    notes, suggestions = [], []
+    if code:
+        _, _, _, infos, _ = map_workspace.scan(root, map_workspace.UNLIMITED_DEPTH)
+        graph = map_workspace.build_graph(infos, root)
+        changed = set(targets)
+        for rel in code:
+            if rel not in infos:
+                continue
+            syms = map_workspace.qualified_symbols(infos[rel].get("symbols") or [])
+            rows = added[rel]
+            touched = []
+            for qual, a, b, sym in syms:
+                hit = [n for n in rows if a <= n <= b]
+                if hit and not any(q != qual and q.startswith(qual + ".") and qa <= min(hit) and max(hit) <= qb
+                                   for q, qa, qb, _ in syms):
+                    touched.append((qual, a, b, sym, a in rows))
+            old = None if rel in new_files else map_workspace.run_git(root, ["show", f"HEAD:./{rel}"])
+            lines_now = (map_workspace.read_text(root / rel) or "").splitlines()
+            for qual, a, b, sym, _ in touched:
+                if not old:
+                    continue
+                name = qual.rsplit(".", 1)[-1]
+                decl = re.compile(rf"\b(def|class|function|func|fn|fun|sub|interface|struct|trait|enum|type)"
+                                  rf"\s+{re.escape(name)}\b")
+                # the declaration line itself, not a decorator above it
+                at = next((k for k in range(a, min(b, a + 20) + 1)
+                           if k <= len(lines_now) and decl.search(lines_now[k - 1])), a)
+                if at not in rows:
+                    continue
+                head = lines_now[at - 1].strip() if at <= len(lines_now) else ""
+                if not decl.search(old) or head in old:
+                    continue  # a new symbol, or a def line that only moved: no contract changed
+                refs = map_workspace.find_references(root, infos, name)
+                users = [(f, ln) for f, hits in refs.items() if f not in changed for ln, _ in hits]
+                if not users:
+                    continue
+                files = sorted({f for f, _ in users})
+                where = (", ".join(f"{f}:L{ln}" for f, ln in users[:4]) +
+                         (f" (+{len(users) - 4})" if len(users) > 4 else ""))
+                if len(files) > 20:
+                    where = f"{len(files)} files (`map_workspace.py --refs {qual}`)"
+                notes.append(f"  ⚠ `{qual}` [L{at}] signature line changed; uses in unchanged files: {where}. "
+                             "Confirm each still matches.")
+            if map_workspace.is_test_path(rel):
+                continue
+            tests = map_workspace.impact_of(rel, graph, infos)[2]
+            names = ", ".join(f"`{q}`" for q, *_ in touched[:3]) or f"`{rel}`"
+            if not tests:
+                suggestions.append(f"  - No test imports `{rel}`: offer a test for {names}.")
+            elif not any(t in changed for t in tests):
+                suggestions.append(f"  - Tests for `{rel}` unchanged ({map_workspace.short_list(tests, 3)}): "
+                                   f"offer a case for the new behaviour of {names}.")
+    if todo_count:
+        suggestions.append(f"  - {todo_count} new TODO/FIXME: finish them or list them for the user.")
+    total = sum(len(r) for r in added.values())
+    lines = []
+    problems = flags + notes
+    if problems:
+        lines.append(f"Review of your diff ({total} added line(s)): fix each ⚠, or say in your answer why it stays.")
+        lines += problems[:REVIEW_MAX]
+        if len(problems) > REVIEW_MAX:
+            lines.append(f"  … +{len(problems) - REVIEW_MAX} more")
+    else:
+        lines.append(f"Review of your diff ({total} added line(s)): no red flags.")
+    if suggestions:
+        lines.append("Suggestions to offer the user (from this diff; don't do them unasked):")
+        lines += suggestions[:3]
+    return lines
+
+
+def cmd_verify(root, extra_files, use_git=True, review=True):
     root_path = Path(root).resolve()
     _, sections, path = read_state(root)
     sources = {}
@@ -577,6 +732,12 @@ def cmd_verify(root, extra_files, use_git=True):
         map_workspace.record_event(log_root, "verify_failed", failed=counts["fail"])
         return 1
     out("✔ Verification passed.")
+    if review and use_git and git_note.startswith(" (+"):
+        try:
+            for line in review_report(root_path, targets):
+                out(line)
+        except (OSError, ValueError, RecursionError) as exc:  # never let the review break verify
+            out(f"Review skipped: {exc}")
     checks = project_checks(root_path)
     if checks:
         out("Next: run the project checks too → " + "; ".join(f"`{c}`" for c in checks))
@@ -625,6 +786,8 @@ def main(argv=None):
     parser.add_argument("--next", help="Next step(s); separate several with ';'")
     parser.add_argument("--active", help="Set the current active step explicitly")
     parser.add_argument("--files", help="Comma-separated file paths")
+    parser.add_argument("--no-review", action="store_true",
+                        help="With --verify: skip the review of the diff (red flags, callers, suggestions)")
     parser.add_argument("--note", help="Architecture / technical decision note")
     parser.add_argument("--path", default=".", help="Project root (default: .)")
     parser.add_argument("--force", action="store_true", help="Overwrite on --init")
@@ -660,7 +823,7 @@ def main(argv=None):
     if args.status:
         return cmd_status(root, args.full)
     if args.verify:
-        return cmd_verify(root, args.files, use_git=not args.no_git)
+        return cmd_verify(root, args.files, use_git=not args.no_git, review=not args.no_review)
     if args.clean:
         return cmd_clean(root)
     parser.print_help()

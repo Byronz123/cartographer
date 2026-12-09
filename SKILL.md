@@ -97,6 +97,9 @@ body that keep its contract (e.g. a constant, a condition, a message).
    It also prints `Laws this task: ✔ 1 survey · ✔ 2 surgical · – impact · – 3 memory · ✔ 4 verify`
    from a local log of this task's Cartographer calls. Every `✘`/`⚠` line names what was missed;
    fix it now when you can (e.g. re-read a changed file surgically), and mention the rest.
+   Its `Review of your diff` lines scan what you added: debugger/console leftovers, swallowed
+   errors, focused tests, conflict markers, hard-coded secrets, new TODOs, and changed signatures
+   whose callers you did not touch. Fix each `⚠`, or say in your answer why it stays.
 3. Then run the commands it prints after `Next:` (the project's tests/lint/build) and any related
    tests from `--impact`. If one cannot run, say so in your answer.
 4. Terminal errors: use only the **≤5 root-cause lines** (first error, its file:line, the failing
@@ -106,11 +109,16 @@ body that keep its contract (e.g. a constant, a condition, a message).
 ## Reporting — the answer costs tokens too
 
 The answer must hold everything it would hold without this skill; only the padding goes.
-- **Keep:** the direct answer, what changed (`path:La-b`), decisions and why, `--verify` and check
-  results, anything failed, skipped or unverified, risks, and the one question the user must decide.
+Short means no padding, never shallow: the reasoning that makes the answer right stays.
+- **Keep:** the direct answer, what changed (`path:La-b`), the root cause and why the change fixes
+  it (1-2 lines), decisions and why, `--verify` and check results, anything failed, skipped or
+  unverified, risks, and the one question the user must decide.
 - **Drop:** restating the task, narrating your steps, pasting code you just edited (cite
   `path:La-b`; a diff only when asked or under ~10 lines), whole logs (≤5 root-cause lines), filler.
 - Names, paths, numbers and error text stay exact. Never claim what you did not run or read.
+- **Suggest next steps** (≤3, last): from `--verify`'s `Suggestions` lines and what you saw (an
+  untested change, callers to check, a TODO, a risky spot). Each names the file/symbol and the
+  command or change. Offer them; never do them unasked, never invent ones the code does not show.
 
 ## Quick Reference
 
@@ -137,4 +145,5 @@ installing it) are in `references/REFERENCE.md`. Read it only when you need it.
 5. Did `--verify` pass, and did I run its `Next:` checks (or say why not)?
 6. If a state file exists, did I ask whether to keep it?
 7. Did I write the where/why/breaks plan before editing, from code I actually read?
-8. Does my answer keep every fact the user needs (incl. failures) and drop only padding?
+8. Did I fix or explain every `⚠` in `--verify`'s review?
+9. Does my answer keep every fact and the root cause, drop only padding, and end with grounded suggestions?

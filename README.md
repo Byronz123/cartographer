@@ -12,7 +12,7 @@ Cartographer is a zero-dependency **Agent Skill** for Claude Code, Cursor, Winds
 1. **Skeleton Survey First.** `map_workspace.py --query "invoice vat"` ranks the 10 most relevant files and shows only the matching classes and functions, with full signatures and exact `[L18-23]` line ranges.
 2. **Surgical Reading Only.** `surgical_read.py --file app/billing.py --start 18 --end 23` loads those 6 lines, not the whole file.
 3. **Telegraphic Breadcrumbs.** A compact `.cartographer_state.md` keeps progress and decisions safe across context compaction, in a few dozen tokens.
-4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file with the language's own parser (Python, JSON, TOML, JS, PHP, Ruby, shell, Go), points at the root-cause line, then lists the project's own test/lint commands to run next.
+4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file with the language's own parser (Python, JSON, TOML, JS, PHP, Ruby, shell, Go), points at the root-cause line, reviews the diff (debugger leftovers, swallowed errors, secrets, new TODOs, changed signatures with untouched callers), suggests next steps grounded in the diff, then lists the project's own test/lint commands to run next.
 
 A clean context window is also a more accurate one: the agent sees the code it needs and no unrelated code to misread.
 

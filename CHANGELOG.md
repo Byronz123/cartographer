@@ -7,6 +7,12 @@
   - Data files with no symbols (fixtures, JSON, TOML) that match only on their path no longer take a code file's slot. They are listed together on one line.
   - No directory layout or entry points in query output (the full map still has them). No `Root:` line when the root is the current folder.
   - File ranking is unchanged on the pinned eval: top-1 86.1%, top-5 96.4%.
+- **`--verify` reviews your diff before you answer.** After the syntax checks pass, it scans only the lines you added (vs `HEAD`; new files whole).
+  - Red flags: debugger and `console.log` leftovers, swallowed errors (bare `except`, empty `catch`), focused tests (`.only`), conflict markers, hard-coded secrets (masked in the output) and new TODO/FIXME comments. Code flags ignore string literals, so a pattern or message in a string never counts.
+  - Changed signatures: a declaration line that existed in `HEAD` and changed (decorators skipped) lists its uses in files you did not touch. New symbols and moved lines never count.
+  - Up to 3 suggestions grounded in the diff, for the agent to offer the user, never to do unasked: no test imports a changed file, its tests were not updated, new TODOs.
+  - `--no-review` turns it off. On a seeded diff it found all 5 planted problems. On this repository's own 300-line diff (which contains the patterns themselves) it raised no false alarm.
+- **Answers short, not shallow.** The agent rules keep the root cause and why the fix works (1–2 lines), and end with at most 3 suggestions grounded in the code.
 - **Reads show what the code calls.** `surgical_read.py` ends with `# Calls into project code`: each project function or class the shown code calls, with its file, `[La-b]`, signature and first docstring line. The agent sees what a helper does before it guesses.
   - Python uses the tokenizer and other languages the shared lexer, so calls in strings and comments never count.
   - `self.x()` resolves inside the class. `module.x()` resolves only to the file named `module`. `obj.x()` resolves only to a single definition in the same file. Built-in type methods (`append`, `map`, …) are never listed. When a name is ambiguous, the line says how many definitions exist instead of guessing.
