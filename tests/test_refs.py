@@ -37,6 +37,15 @@ class TestRefs(TempProject):
                    "def test_total():\n"
                    "    assert Invoice().total() == 1\n")
 
+    def test_package_reexport_counts_as_direct(self):
+        self.write("pkg/__init__.py", "from pkg.core import split_at\n")
+        self.write("pkg/core.py", "def split_at(x):\n    return x\n")
+        self.write("tests/test_core.py", "import pkg\n\ndef test_it():\n    assert pkg.split_at(1) == 1\n")
+        code, out, _ = self.refs("split_at")
+        self.assertEqual(code, 0)
+        verified = out.split("## Uses in the defining file", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("tests/test_core.py", verified)
+
     def test_python_uses_split_by_import_graph(self):
         self.build_python()
         code, out, err = self.refs("Invoice.total")

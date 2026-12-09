@@ -47,6 +47,9 @@ Run from the project root: `python3 "{skill}/scripts/<tool>.py"` (Windows: `pyth
    then `--update --done ... --next ...` in telegraph style; after context compaction run `--status` first.
 5. **Before saying done:** `checkpoint_manager.py --verify` must pass; then run its `Next:` checks.
    On errors use only the first root-cause lines.
+6. **Save tokens, never correctness.** Read the full range of what you edit; not in the map ≠ not
+   in the code (`--find`/`--refs` first). Answer with everything the user needs (result, `path:La-b`,
+   check results, failures, risks) and drop only padding: no recap, no pasted code or full logs.
 
 Full rules: `{skill}/SKILL.md`."""
 

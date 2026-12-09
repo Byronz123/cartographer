@@ -63,8 +63,13 @@ body that keep its contract (e.g. a constant, a condition, a message).
 - Read only the block you need, by the map's range or by name:
   `surgical_read.py --file <path> --start <A> --end <B>` · `surgical_read.py --file <path> --symbol Class.method`
 - Output: `Showing Lines 115-173 of 1,450 total lines`; target lines `120 | …`, ±5 context `115 : …`.
+- A class over 150 lines by `--symbol` → its head, class-level lines and a member list with `[La-b]`;
+  then read the member you need (`--symbol Class.method`), or `--full` when you need all of it.
   Line numbers are exact; edit by them. Need a caller? `--find` it and read *that* range.
 - Several reads may go in one shell call.
+- **Saving tokens never lowers correctness.** The map is a filter, not proof: read the full range
+  of anything you edit, and the callers `--impact`/`--refs` list. Not in the map ≠ not in the code:
+  `--find`/`--refs`/grep before you conclude something is missing or unused. Unsure → read more.
 
 ## Law 3 — Telegraphic Breadcrumbs (long or resumable work)
 
@@ -94,6 +99,15 @@ body that keep its contract (e.g. a constant, a condition, a message).
    code). Never paste or re-read full logs; `surgical_read.py` the frame in your code, fix, re-run.
 5. If `.cartographer_state.md` exists, ask once: "Keep it or delete it?" → `--clean` only on a clear yes.
 
+## Reporting — the answer costs tokens too
+
+The answer must hold everything it would hold without this skill; only the padding goes.
+- **Keep:** the direct answer, what changed (`path:La-b`), decisions and why, `--verify` and check
+  results, anything failed, skipped or unverified, risks, and the one question the user must decide.
+- **Drop:** restating the task, narrating your steps, pasting code you just edited (cite
+  `path:La-b`; a diff only when asked or under ~10 lines), whole logs (≤5 root-cause lines), filler.
+- Names, paths, numbers and error text stay exact. Never claim what you did not run or read.
+
 ## Quick Reference
 
 | Need | Command |
@@ -118,3 +132,4 @@ installing it) are in `references/REFERENCE.md`. Read it only when you need it.
 4. Long task (>5 steps or 3+ files)? Then is the state file up to date?
 5. Did `--verify` pass, and did I run its `Next:` checks (or say why not)?
 6. If a state file exists, did I ask whether to keep it?
+7. Does my answer keep every fact the user needs (incl. failures) and drop only padding?

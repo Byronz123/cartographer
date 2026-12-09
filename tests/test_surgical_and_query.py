@@ -157,6 +157,34 @@ class TestQuery(TempProject):
         ranked, _ = map_workspace.rank_files(infos, "comma separated", 5)
         self.assertEqual([r[0] for r in ranked], ["io/csv_tools.py"])  # only via the phrase
 
+    def test_symbols_ranked_by_name_and_rare_words(self):
+        # "iterable" is in every signature; the name match on "split" must win, and the
+        # weak matches are counted instead of listed.
+        syms = [f"def f{i}(iterable) [L{i}] — Do thing {i} with *iterable*." for i in range(20)]
+        syms.insert(7, "def split_at(iterable, pred, maxsplit=-1) [L99-120] — Split *iterable* at items.")
+        shown = map_workspace.relevant_symbols(syms, ["split", "iterable", "maxsplit"])
+        self.assertIn(syms[7], shown)
+        self.assertLessEqual(len(shown), 9)
+        self.assertTrue(shown[-1].startswith("… +"), shown[-1])
+
+    def test_symbols_keep_class_line_and_source_order(self):
+        syms = ["class Parser [L1-30]", "  .def feed(data) [L2-5]", "  .def close() [L6-9]",
+                "def parse_value(src) [L31-40] — Parse one value.", "def unrelated() [L41]"]
+        shown = map_workspace.relevant_symbols(syms, ["parse", "value"])
+        self.assertIn("def parse_value(src) [L31-40] — Parse one value.", shown)
+        self.assertNotIn("def unrelated() [L41]", shown)
+        shown = map_workspace.relevant_symbols(syms, ["feed"])
+        self.assertEqual(shown, ["class Parser [L1-30]", "  .def feed(data) [L2-5]"])
+
+    def test_data_files_listed_on_one_line(self):
+        self.build()
+        for i in range(6):
+            self.write(f"tests/data/token/token-case-{i}.json", "{}\n")
+        _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--query", "token", "--top", "3"])
+        ranked = re.findall(r"### \d+\. `([^`]+)`", out)
+        self.assertTrue(ranked and not any(r.endswith(".json") for r in ranked), ranked)
+        self.assertNotIn("## Layout", out)
+
     def test_no_match_falls_back_to_full_map(self):
         self.build()
         _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--query", "kubernetes"])
@@ -240,6 +268,36 @@ class TestSurgicalRead(TempProject):
         code, out, _ = self.read("--file", str(self.root / "bin.dat"), "--start", "1")
         self.assertEqual(code, 1)
         self.assertIn("binary", out)
+
+    def big_class(self):
+        body = ["class Big:", '    """A big class."""', "    LIMIT = 3", ""]
+        for i in range(8):
+            body += [f"    def m{i}(self, x):"] + [f"        x += {k}" for k in range(20)] + ["        return x", ""]
+            if i == 3:
+                body += ["    alias = m3", ""]
+        self.write("big.py", "\n".join(body) + "\n")
+        return len(body)
+
+    def test_big_class_symbol_gives_outline(self):
+        self.big_class()
+        code, out, _ = run_main(surgical_read, ["--file", str(self.root / "big.py"), "--symbol", "Big"])
+        self.assertEqual(code, 0)
+        self.assertIn("`Big` is a big class", out)
+        self.assertIn('"""A big class."""', out)
+        self.assertIn("LIMIT = 3", out)  # head: docstring and attributes
+        self.assertIn(".m7 [L", out)
+        self.assertIn("alias = m3", out)  # class-level code between members is never hidden
+        self.assertNotIn("x += 19", out)
+        self.assertIn("--full", out)
+
+    def test_full_and_member_read_whole(self):
+        n = self.big_class()
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / "big.py"), "--symbol", "Big", "--full"])
+        self.assertIn(f"(target 1-{n - 1},", out)
+        self.assertIn("x += 19", out)
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / "big.py"), "--symbol", "Big.m2"])
+        self.assertIn("x += 19", out)
+        self.assertNotIn("big class", out)
 
     def test_crlf_and_long_lines(self):
         (self.root / "crlf.txt").write_bytes(b"a\r\nb\r\n" + b"x" * 900 + b"\r\n")

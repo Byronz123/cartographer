@@ -2527,25 +2527,58 @@ def query_variants(query, terms):
     return out
 
 
-def relevant_symbols(symbols, terms, limit=15):
-    """Symbols matching the query (with their enclosing class), else the first few."""
-    picked = []
-    current_class = None
-    for sym in symbols:
-        if sym.startswith("class "):
-            current_class = sym
-        elif not sym.startswith("  ."):
-            current_class = None
-        field = _Field(tokenize(sym))
-        if any(_field_score(t, field) for t in terms):
-            if sym.startswith("  .") and current_class and current_class not in picked:
-                picked.append(current_class)
+SYMBOL_KEEP = 0.4  # show symbols that score at least this share of the file's best symbol
+SYMBOL_MIN = 3
+WEAK_FILE_RATIO = 0.25  # files scoring under this share of the best file show fewer symbols  # ...but always the 3 best matches: few matches are cheap to show
+
+
+def _is_code(rel):
+    ext = posixpath.splitext(rel)[1].lower()
+    return ext == ".py" or ext in REGEX_RULES
+
+
+def relevant_symbols(symbols, terms, limit=8, variants=None):
+    """The symbols that best match the query, in source order (members keep their class
+    line); else the first few. A query word in the symbol's name counts 3x a mention in its
+    signature or docstring, and a word that matches most symbols of the file (\"iterable\"
+    in an iterator library) counts little, the same IDF idea that ranks the files."""
+    variants = variants or [(t, [(t, 1.0)]) for t in terms]
+    rows = [(sym, _Field(tokenize(symbol_name(sym) or "")), _Field(tokenize(sym))) for sym in symbols]
+
+    def match(field, forms):  # the word, or its best synonym; never both
+        return max((w for v, w in forms if _term_frequency(v, field, w == 1.0)), default=0.0)
+
+    hits = {t: [(match(name, forms), match(text, forms)) for _, name, text in rows] for t, forms in variants}
+    n = len(rows) or 1
+    idf = {t: math.log(1 + n / (1 + sum(1 for a, b in h if a or b))) for t, h in hits.items()}
+    scores = []
+    for k in range(len(rows)):
+        score, covered = 0.0, 0
+        for t, h in hits.items():
+            in_name, in_text = h[k]
+            if in_name or in_text:
+                covered += 1
+                score += idf[t] * (3 * in_name + in_text)
+        scores.append(score * (1 + covered / max(1, len(hits))))
+    best = max(scores, default=0.0)
+    if not best:
+        return symbols[:10]
+    strong = sorted((k for k, s in enumerate(scores) if s >= SYMBOL_KEEP * best), key=lambda k: -scores[k])
+    if len(strong) < SYMBOL_MIN:
+        strong = sorted((k for k, s in enumerate(scores) if s), key=lambda k: -scores[k])[:SYMBOL_MIN]
+    shown = set(strong[:limit])
+    rest = sum(1 for s in scores if s) - len(shown)
+    picked, owner = [], None
+    for k, (sym, _, _) in enumerate(rows):
+        if not sym.startswith("  ."):
+            owner = sym
+        if k in shown:
+            if sym.startswith("  .") and owner and owner not in picked:
+                picked.append(owner)
             if sym not in picked:
                 picked.append(sym)
-    if not picked:
-        picked = symbols[:10]
-    if len(picked) > limit:
-        picked = picked[:limit] + [f"… +{len(picked) - limit} more matching"]
+    if rest > 0:
+        picked.append(f"… +{rest} weaker match(es)")
     return picked
 
 
@@ -2602,6 +2635,8 @@ def rank_files(infos, query, top):
             score *= 1.0 + len(matched) / len(variants)
             if is_test_path(rel):
                 score *= 0.5  # prefer implementation files; tests still show up
+            if not infos[rel].get("symbols") and not _is_code(rel):
+                score *= 0.3  # data with no symbols (fixtures, JSON, TOML) matched on its path alone
             results.append((rel, round(score, 1), matched))
     results.sort(key=lambda r: (-r[1], r[0]))
     return results[:top], terms
@@ -2609,12 +2644,18 @@ def rank_files(infos, query, top):
 
 def build_query_report(root, depth, max_chars, query, top, engine="auto"):
     root, entries, stats, infos, engine_label = scan(root, depth, engine)
-    ranked, terms = rank_files(infos, query, top)
+    pool, terms = rank_files(infos, query, top * 3)
+    # Data files with no symbols (test fixtures, JSON, TOML) that match only on their path
+    # get one line together instead of a section each, and never take a code file's slot.
+    readable = [r for r in pool if infos[r[0]].get("symbols") or _is_code(r[0])]
+    ranked = readable[:top] if readable else pool[:top]
+    data_only = [r[0] for r in pool[:top] if r not in ranked]
     if not ranked:
         note = (f"> No file matched query `{query}` (terms: {', '.join(terms) or 'none'}). "
                 "Showing the standard map instead.\n\n")
         return note + build_report(root, depth, max_chars - len(note), engine)
     graph = build_graph(infos, root)
+    variants = query_variants(query, terms)
     forward = {}
     for target, importers in graph.items():
         for imp in importers:
@@ -2624,7 +2665,10 @@ def build_query_report(root, depth, max_chars, query, top, engine="auto"):
     parts = [
         f"# Workspace Map: `{root.name}` — query: `{query}`",
         "",
-        f"**Root:** `{root}`  ",
+    ]
+    if root.resolve() != Path.cwd().resolve():
+        parts.append(f"**Root:** `{root}`  ")
+    parts += [
         f"**Engine:** {engine_label}  ",
         f"**Stats:** {stats['files']} files scanned; showing top {len(ranked)} relevant "
         f"(terms: {', '.join(terms)})",
@@ -2641,26 +2685,23 @@ def build_query_report(root, depth, max_chars, query, top, engine="auto"):
             parts.append(f"- imports: {short_list(uses, 6)}")
         if users:
             parts.append(f"- imported by: {short_list(users, 6)}")
-        shown = relevant_symbols(info["symbols"], terms)
+        # A file far below the best one gets its 3 best symbols: a right file can score as
+        # low as ~12% of the top on the eval, so it is never cut to a bare name.
+        weak = score < WEAK_FILE_RATIO * ranked[0][1]
+        shown = relevant_symbols(info["symbols"], terms, limit=3 if weak else 8, variants=variants)
         parts += [f"- {s}" for s in shown] or ["- (no symbols)"]
         hidden = len(info["symbols"]) - sum(1 for s in shown if not s.startswith("… "))
         if hidden > 0 and not (shown and shown[-1].startswith("… ")):
             parts.append(f"- … {hidden} other symbol(s) not shown")
         parts.append("")
-    entries_found = entry_points(infos)
-    if entries_found:
-        parts += ["## Entry Points", ""] + [f"- {e}" for e in entries_found[:10]] + [""]
+    if data_only:
+        parts += [f"Also matched by file name only (data, no symbols): {short_list(data_only, 5)}", ""]
+    # No entry points or layout here: the full map has them; a query is about the files above.
     if checks:
         parts += ["## Suggested Checks", "", "- " + "; ".join(f"`{c}`" for c in checks), ""]
-    dirs = [(d, len(fs)) for d, lvl, fs in entries if 0 < lvl <= 2 and fs]
-    if dirs:
-        parts += ["## Layout (dirs ≤ depth 2 with file counts)", ""]
-        parts += [f"- `{d}/` ({n})" for d, n in dirs[:40]]
-        if len(dirs) > 40:
-            parts.append(f"- … +{len(dirs) - 40} more dirs")
-        parts.append("")
     parts.append("> Read code with `surgical_read.py --file <path> --start <L> --end <L>` "
-                 "using the [L…] ranges above.")
+                 "using the [L…] ranges above. Symbol lists show only query matches: a name missing "
+                 "here may still exist (`--find <Name>`, `--refs <Name>`).")
     return truncate("\n".join(parts), max_chars)
 
 
@@ -2742,6 +2783,7 @@ def build_find_report(root, depth, name, max_chars, engine="auto"):
 
 
 REFS_PER_FILE = 8
+REEXPORT_FILES = {"__init__.py", "index.js", "index.ts", "index.mjs", "index.tsx", "mod.rs", "lib.rs"}
 REFS_COMMON = 300  # more hits than this: the name is too common to be useful unqualified
 
 
@@ -2815,6 +2857,11 @@ def build_refs_report(root, name, max_chars, engine="auto"):
         direct, transitive, _tests = impact_of(rel, graph, infos)
         importers |= set(direct)
         distant |= set(transitive)
+    # A package entry file (__init__.py, index.ts, mod.rs) usually re-exports what it
+    # imports, so files importing the package use the definition directly too.
+    for hub in [f for f in importers if posixpath.basename(f) in REEXPORT_FILES]:
+        importers |= set(impact_of(hub, graph, infos)[0])
+    importers -= set(defs)
     distant -= importers
     refs = find_references(root, infos, word)
     verified, other = [], []

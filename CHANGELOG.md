@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Smaller `--query` maps, same answers.** The query map now costs 25–45% fewer tokens: 1,708 instead of 2,395 for the argparse scenario in `benchmarks/token_benchmark.py`, and 508 instead of 900 for the cookie one. On a 12-query symbol check in two real libraries (`more-itertools`, `tomli`), the symbol you need is listed under its file in 12 of 12 queries, up from 8 of 12.
+  - Symbols are ranked inside each file. A query word in the symbol's name counts 3x a mention in its signature or docstring. A word that matches most symbols of the file (`iterable` in an iterator library) counts little. Up to 8 symbols per file are shown, in source order; weaker matches become one `… +N weaker match(es)` line.
+  - Data files with no symbols (fixtures, JSON, TOML) that match only on their path no longer take a code file's slot. They are listed together on one line.
+  - No directory layout or entry points in query output (the full map still has them). No `Root:` line when the root is the current folder.
+  - File ranking is unchanged on the pinned eval: top-1 86.1%, top-5 96.4%.
+- **Big classes by outline.** `surgical_read.py --symbol` on a class over 150 lines prints the class head, any class-level code between members, and one line per member with its `[La-b]`. The agent then reads the member it needs (`--symbol Class.method`); `--full` prints the whole class. In the email scenario this cuts the reads from 4,305 to 2,566 tokens. All four edit tasks in `benchmarks/token_benchmark.py` now save 89% together (new total row).
+- **Weak files show fewer symbols.** A file scoring under 25% of the best file shows its 3 best symbols instead of 8. It is never cut to a bare name: on the eval, a right file can score as low as 12% of the top. The `--query` map no longer repeats entry points; the full map has them.
+- **`--refs` follows package re-exports.** Files that import a package whose `__init__.py`, `index.ts` or `mod.rs` imports the definition now count as verified callers.
+- **Shorter answers, same content.** SKILL.md and the installed agent rules now list what an answer keeps and what it drops.
+  - Keep: the direct answer, `path:La-b` of each change, decisions, check results, anything failed, skipped or unverified, risks.
+  - Drop: the restated task, step narration, pasted code (cite `path:La-b`) and full logs (≤5 root-cause lines).
+- **Saving tokens never lowers correctness.** New rule: read the full range of anything you edit, and treat the map as a filter, not proof. A name missing from the map is checked with `--find`/`--refs` before anything is called missing or unused. The `--query` footer says so too.
+
 ## 1.8.1 — Every caller, better plain-language search
 
 - **`--refs NAME`: every use of a function, class or method.** `--find` says where a name is defined and `--impact` which files depend on a file; `--refs Invoice.total` lists the exact lines that call or use it, before you change its signature.

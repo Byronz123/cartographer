@@ -28,6 +28,8 @@ DEFAULT_CONTEXT = 5
 DEFAULT_SPAN = 80
 DEFAULT_MAX_LINES = 400
 MAX_LINE_CHARS = 500
+OUTLINE_LINES = 150  # --symbol on a bigger class prints its head and a member outline (--full: all)
+OUTLINE_HEAD = 40  # most lines of a class head (signature, docstring, attributes) in an outline
 BRACE_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".c", ".h",
               ".cpp", ".hpp", ".cs", ".kt", ".swift", ".php", ".scala", ".dart"}
 DECL_WORDS = r"(?:function|class|def|fn|func|struct|interface|type|enum|trait|impl|const|let|var|module|object)"
@@ -38,6 +40,9 @@ class ReadError(Exception):
 
 
 APPROX = []  # notes about approximate symbol ranges, appended to the header line
+MEMBERS = []  # direct members (qualified name, start, end) of the class --symbol found
+_TYPE_DECL = re.compile(r"^\s*(?:@.*|(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:abstract\s+|final\s+|sealed\s+|data\s+)*"
+                        r"(?:class|struct|impl|interface|trait|enum|module|object)\b.*)$")
 
 
 def out(text):
@@ -168,6 +173,56 @@ def _brace_end(lines, start_idx):
     return start_idx if not opened else len(lines) - 1
 
 
+def _note_members(qual, found):
+    depth = qual.count(".") + 1
+    MEMBERS[:] = [(q, a, b) for q, a, b in found if q.startswith(qual + ".") and q.count(".") == depth]
+
+
+def is_type_decl(lines, start, end):
+    """True when the symbol at start declares a class/struct/impl/... (decorators allowed above it)."""
+    for n in range(start, min(end, start + 20) + 1):
+        text = lines[n - 1].strip()
+        if not text or text.startswith("@") or text.startswith("#["):
+            continue
+        return bool(_TYPE_DECL.match(text))
+    return False
+
+
+def outline(path, lines, qual, start, end, members):
+    """Head of a big class plus one line per member, so the agent picks the member it needs."""
+    first_member = min(a for _, a, _ in members)
+    head_end = min(first_member - 1, start + OUTLINE_HEAD - 1)
+    rows = render(path, lines, start, head_end, 0, OUTLINE_HEAD)
+    rows[0] = (f"# {path} — `{qual}` is a big class: lines {start:,}-{end:,} of {len(lines):,}. "
+               f"Head (L{start}-{head_end}) and its {len(members)} members:")
+    rows = rows[:1] + rows[1:]
+    width = len(str(end))
+    for q, a, b in members:
+        sig = lines[a - 1].strip()
+        k = a
+        while sig.startswith("@") and k < b:  # show the def line, not its decorator
+            sig = lines[k].strip()
+            k += 1
+        if len(sig) > 120:
+            sig = sig[:117] + "…"
+        rows.append(f"{'':>{width}}   .{q.rsplit('.', 1)[-1]} [L{a}-{b}] {sig}")
+    # Class-level code outside the head and the members (attributes, aliases between methods).
+    covered = set(range(start, head_end + 1))
+    for _, a, b in members:
+        covered.update(range(a, b + 1))
+    loose = [n for n in range(start, end + 1) if n not in covered
+             and lines[n - 1].strip() and not lines[n - 1].strip().startswith(("#", "//"))]
+    if loose and len(loose) <= 20:
+        rows.append("# Other class-level lines:")
+        rows += [f"{n:>{width}} | {lines[n - 1][:MAX_LINE_CHARS]}" for n in loose]
+    elif loose:
+        rows.append(f"# {len(loose)} other class-level lines (e.g. L{loose[0]}, L{loose[-1]}): "
+                    "not shown; read them by range.")
+    rows.append(f"# Read a member: --symbol {qual}.<name> (or --start/--end above). "
+                f"Whole class: --full, or --start {start} --end {end}.")
+    return rows, head_end
+
+
 def find_symbol(path, lines, symbol):
     """Return (start_line, end_line) of a symbol, or raise ReadError with suggestions."""
     ext = path.suffix.lower()
@@ -182,6 +237,7 @@ def find_symbol(path, lines, symbol):
         if not exact:
             exact = [s for s in found if s[0].split(".")[-1] == symbol]
         if len(exact) == 1:
+            _note_members(exact[0][0], found)
             return exact[0][1], exact[0][2]
         if len(exact) > 1:
             names = ", ".join(f"{q} [L{a}-{b}]" for q, a, b in exact[:10])
@@ -210,6 +266,7 @@ def find_symbol(path, lines, symbol):
         if not exact:
             exact = [(q, a, b) for q, a, b, _ in found if q.rsplit(".", 1)[-1] == symbol.rsplit(".", 1)[-1]]
         if len(exact) == 1:
+            _note_members(exact[0][0], [(q, a, b) for q, a, b, _ in found])
             return exact[0][1], exact[0][2]
         if len(exact) > 1:
             names = ", ".join(f"{q} [L{a}-{b}]" for q, a, b in exact[:10])
@@ -280,6 +337,8 @@ def main(argv=None):
                         help=f"Extra lines above/below the target (default {DEFAULT_CONTEXT})")
     parser.add_argument("--max-lines", type=int, default=DEFAULT_MAX_LINES,
                         help=f"Hard cap on printed lines (default {DEFAULT_MAX_LINES})")
+    parser.add_argument("--full", action="store_true",
+                        help=f"With --symbol: print a class over {OUTLINE_LINES} lines whole, not as an outline")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -288,6 +347,7 @@ def main(argv=None):
             pass
 
     APPROX.clear()
+    MEMBERS.clear()
     path = Path(args.file)
     if not path.is_file():
         out(f"error: '{args.file}' is not a file")
@@ -312,7 +372,13 @@ def main(argv=None):
                 raise ReadError("--start must be >= 1")
             if end < start:
                 raise ReadError(f"--end ({end}) must be >= --start ({start})")
-        rows = render(path.as_posix(), lines, start, end, args.context, args.max_lines)
+        big_class = (args.symbol and not args.full and MEMBERS and end - start + 1 > OUTLINE_LINES
+                     and is_type_decl(lines, start, end))
+        if big_class:
+            qual = MEMBERS[0][0].rsplit(".", 1)[0]
+            rows, end = outline(path.as_posix(), lines, qual, start, end, MEMBERS)
+        else:
+            rows = render(path.as_posix(), lines, start, end, args.context, args.max_lines)
         if APPROX:
             rows[0] += f" ⚠ {APPROX[0]}"
         for row in rows:
