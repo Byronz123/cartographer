@@ -2,6 +2,49 @@
 
 Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning, or the Rust engine.
 
+## Quick reference
+
+| Need | Command |
+|---|---|
+| Relevant files + line ranges | `map_workspace.py --query "jwt refresh expiry"` (`--top N`, default 10) |
+| Where is X defined | `map_workspace.py --find Invoice.total` |
+| Whole-repo overview | `map_workspace.py` (`--path sub/`, `--depth 2`, `--max-chars 25000`) |
+| Read lines / a symbol | `surgical_read.py --file F --start A --end B` / `--symbol Name` |
+| Who depends on a file | `map_workspace.py --impact F` |
+| Every use of a function | `map_workspace.py --refs Invoice.total` |
+| Work in progress | `map_workspace.py --changed [REF]` |
+| Memory (long tasks) | `checkpoint_manager.py --status / --init / --update / --clean` |
+| Done? | `checkpoint_manager.py --verify` → then its `Next:` commands |
+
+## Reading code: `surgical_read.py`
+
+- Output: `Showing Lines 115-173 of 1,450 total lines`; target lines `120 | …`, ±5 context `115 : …` (`--context N`).
+  A read that hits `--max-lines` (default 400) says where to continue.
+- **Calls into project code.** Every read ends with the project functions and classes the shown code calls: file, `[La-b]`, signature, first docstring line.
+  - `self.x()` resolves inside the class; `module.x()` only to the file named `module`; `obj.x()` only to a single definition in the same file.
+  - Built-in type methods (`append`, `map`, …) are never listed. An ambiguous name shows how many definitions exist; `--find` it.
+  - `--no-calls` turns the list off.
+- **Big classes.** `--symbol` on a class over 150 lines prints its head, class-level lines and one line per member with `[La-b]`. Read the member with `--symbol Class.method`, or everything with `--full`.
+
+## `--verify` in detail
+
+- **Syntax**, with the language's own parser: Python, JSON/ipynb, TOML, JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`). A missing tool is reported, never faked.
+- **Review of your diff** (added lines vs `HEAD`; new files whole). `--no-review` turns it off.
+  - Red flags: debugger or `console.log` leftovers, swallowed errors, `.only` tests, conflict markers, hard-coded secrets (masked), new TODO/FIXME comments.
+  - Changed signatures: a declaration that existed in `HEAD` and changed lists its uses in files you did not touch.
+  - Suggestions (≤3) grounded in the diff, for the agent to offer: untested file, tests not updated, new TODOs.
+- **Laws line**: see below. **Next:** the project's own test, lint and build commands.
+
+## Before saying "done"
+
+1. Started with `--query`/`--find`, not `ls -R` or whole reads?
+2. Files over 120 lines read only surgically?
+3. `--impact`/`--refs` run if a signature, export or name changed?
+4. Long task: state file up to date?
+5. `--verify` passed, every `⚠` fixed or explained, `Next:` checks run (or why not)?
+6. Plan written from code actually read; answer keeps the root cause and every failure, ends with grounded suggestions?
+7. State file present: asked whether to keep it?
+
 ## Map output, section by section
 
 | Section | Use it to |

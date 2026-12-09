@@ -206,7 +206,7 @@ Tokens ≈ characters ÷ 4 on both sides.
 - Small files save less; SKILL.md allows reading files of 120 lines or fewer normally.
 - Accuracy: in every scenario the file that had to change was ranked in the top 10. In a stress test on 2,775 real Python files (37,715 symbols), every reported `[L…]` range started on its `def`/`class`/decorator line.
 - The exploration rows compare against reading every source file. The map is a capped overview (`--max-chars 12000`), not a full copy. When a repository is too big for the budget, the map reduces per-file detail (25 → 3 symbols) instead of dropping files.
-- The skill itself is cheap to load: `SKILL.md` is about 1.3k tokens. Details live in `references/REFERENCE.md`, which the agent reads only when needed.
+- The skill itself is cheap to load: `SKILL.md` is under 3,000 characters (about 700 tokens; a test keeps it there). Details live in `references/REFERENCE.md`, which the agent reads only when needed.
 
 **Ranking accuracy.** [`benchmarks/ranking_eval.py`](benchmarks/ranking_eval.py) checks 137 queries: "named" ones mention a module, "concept" ones only describe the task, and "holdout" ones were never used for tuning (their misses are hidden from `--verbose`). The corpus is pinned to CPython v3.12.8's `Lib/` (`--stdlib`), so scores do not drift with your Python version. CI fails if top-1 drops below 85% or top-5 below 95%.
 
@@ -415,7 +415,7 @@ Prebuilt targets: Windows x64, Linux x64/ARM64 (static musl), macOS Intel/Apple 
 
 ```text
 cartographer/
-- SKILL.md                        # Agent instructions (4 Laws), ~1.3k tokens
+- SKILL.md                        # Agent instructions (4 Laws), ~700 tokens
 - references/REFERENCE.md         # Errors, tuning, examples, Rust engine (loaded on demand)
 - CHANGELOG.md
 - scripts/map_workspace.py        # Skeleton map, --query ranking, --impact, --changed, --json
