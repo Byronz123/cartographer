@@ -50,6 +50,10 @@ class TestReadGuard(GuardCase):
         code, err = self.pre("Read", file_path=str(self.big))
         self.assertEqual(code, 2)
         self.assertIn("Cartographer Law 2: big.py has 200 lines", err)
+        # never a dead end: a user who wants the whole file gets it through the allowed path
+        self.assertIn("If the user asked for the whole file", err)
+        self.assertIn("offset=1, limit=200", err)
+        self.assertEqual(self.pre("Read", file_path=str(self.big), offset=1, limit=200)[0], 0)
         self.assertIn("surgical_read.py", err)
 
     def test_allowed_reads(self):

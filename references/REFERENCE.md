@@ -19,7 +19,7 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 ## Reading code: `surgical_read.py`
 
 - Output: `Showing Lines 115-173 of 1,450 total lines`; target lines `120 | …`, ±5 context `115 : …` (`--context N`).
-  A read that hits `--max-lines` (default 400) says where to continue.
+  A read that hits `--max-lines` (default 400) says where to continue. Several reads may go in one shell call.
 - **Calls into project code.** Every read ends with the project functions and classes the shown code calls: file, `[La-b]`, signature, first docstring line.
   - `self.x()` resolves inside the class; `module.x()` only to the file named `module`; `obj.x()` only to a single definition in the same file.
   - Built-in type methods (`append`, `map`, …) are never listed. An ambiguous name shows how many definitions exist; `--find` it.

@@ -36,6 +36,7 @@ BOM = b"\xef\xbb\xbf"
 RULES = """## Cartographer: token-saving code navigation
 
 Run from the project root: `python3 "{skill}/scripts/<tool>.py"` (Windows: `python`).
+Mandatory; a rule yields only to the user's explicit request (say which).
 
 1. **Survey first.** Never start with `ls -R`, `find`, globs or whole-file reads. Run
    `map_workspace.py --query "<task words>"` (or `--find Name`) and use its `[La-b]` line ranges.

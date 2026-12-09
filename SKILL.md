@@ -11,8 +11,8 @@ version: 1.8.1
 # Cartographer
 
 `S` = this folder. From the project root run `python3 "$S/scripts/<tool>.py"` (Windows: `python`).
-The 4 Laws are MUST; only the skips written here are allowed. `--verify` flags any skipped Law.
-Details: `$S/references/REFERENCE.md`. Ask before installing the Rust engine.
+The 4 Laws are MUST: skip one only as written here, or when the user asks (say which). `--verify`
+flags any skipped Law. Details: `$S/references/REFERENCE.md`. Rust engine: ask first.
 
 ## 1. Survey first
 - NEVER start with `ls -R`, `find`, globs or whole-file reads (one `ls` or a named file is OK).
@@ -23,7 +23,7 @@ Details: `$S/references/REFERENCE.md`. Ask before installing the Rust engine.
 
 ## 2. Surgical reads
 - File over **120 lines**: NEVER read whole. `surgical_read.py --file F --start A --end B` or
-  `--symbol C.m`; batch reads; edit by its exact line numbers. Big class → outline, then member.
+  `--symbol C.m`; edit by its exact line numbers. Big class → outline, then member.
 - Read the FULL range you edit and the `# Calls into project code` you rely on. Plan first, ≤3
   lines: where `path:La-b` · why (root cause) · breaks (callers, tests). Can't fill one → read more.
 
