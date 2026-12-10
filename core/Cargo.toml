@@ -1,6 +1,6 @@
 [package]
 name = "cartographer-core"
-version = "1.8.1"
+version = "1.9.0"
 edition = "2021"
 license = "MIT"
 description = "Optional fast scan engine for the Cartographer agent skill (JSON output consumed by scripts/map_workspace.py)"

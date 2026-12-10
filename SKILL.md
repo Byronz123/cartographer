@@ -5,7 +5,7 @@ description: >-
   does X work", BEFORE reading a source file over 120 lines, BEFORE changing code others import,
   for long tasks (more than 5 steps or 3+ files), after compaction or resume, and BEFORE saying a
   coding task is done. Ranked map with line ranges, line-exact reads, task memory, verification.
-version: 1.8.1
+version: 1.9.0
 ---
 
 # Cartographer

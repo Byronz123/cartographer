@@ -30,7 +30,7 @@ from pathlib import Path
 
 BOM = chr(0xFEFF)  # UTF-8 byte order mark, stripped like CPython does
 
-__version__ = "1.8.1"
+__version__ = "1.9.0"
 SCHEMA_VERSION = 1  # JSON contract shared with the optional Rust engine (core/)
 CORE_NAME = "cartographer-core"
 CORE_TIMEOUT = 300
