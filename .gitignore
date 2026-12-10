@@ -9,3 +9,6 @@ Thumbs.db
 # Rust engine build output and locally installed binary
 core/target/
 bin/
+
+# agent benchmark transcripts and results
+benchmarks/agent_bench/results/

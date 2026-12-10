@@ -28,6 +28,11 @@
   - Keep: the direct answer, `path:La-b` of each change, decisions, check results, anything failed, skipped or unverified, risks.
   - Drop: the restated task, step narration, pasted code (cite `path:La-b`) and full logs (≤5 root-cause lines).
 - **Saving tokens never lowers correctness.** New rule: read the full range of anything you edit, and treat the map as a filter, not proof. A name missing from the map is checked with `--find`/`--refs` before anything is called missing or unused. The `--query` footer says so too.
+- **Agent benchmark** (`benchmarks/agent_bench/`): measures the agent, not the tools. Claude Code runs headless on 9 real tasks in pinned `more-itertools` and `tomli` checkouts (7 planted bugs, 1 feature, 1 cross-file rename) under `baseline`, `skill`, `rules` and `enforce`.
+  - Each run gets a fresh copy and an empty Claude Code config folder, so the user's own skills, plugins and hooks never take part.
+  - A hidden test plus the project's whole suite decide whether the task was solved.
+  - It records cost, context tokens summed over every API call, turns, whole reads of large files and whether Cartographer was used.
+  - `--validate` proves every task offline; `--dry-run` shows the plan; `--report` prints the comparison. No results are published yet.
 
 ## 1.8.1 — Every caller, better plain-language search
 
