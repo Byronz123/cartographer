@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Smaller `--query` maps, same answers.** The query map now costs 25–45% fewer tokens: 1,708 instead of 2,395 for the argparse scenario in `benchmarks/token_benchmark.py`, and 508 instead of 900 for the cookie one. On a 12-query symbol check in two real libraries (`more-itertools`, `tomli`), the symbol you need is listed under its file in 12 of 12 queries, up from 8 of 12.
+  - Symbols are ranked inside each file. A query word in the symbol's name counts 3x a mention in its signature or docstring. A word that matches most symbols of the file (`iterable` in an iterator library) counts little. Up to 8 symbols per file are shown, in source order; weaker matches become one `… +N weaker match(es)` line.
+  - Data files with no symbols (fixtures, JSON, TOML) that match only on their path no longer take a code file's slot. They are listed together on one line.
+  - No directory layout or entry points in query output (the full map still has them). No `Root:` line when the root is the current folder.
+  - File ranking is unchanged on the pinned eval: top-1 86.1%, top-5 96.4%.
+- **SKILL.md: 9,447 → 2,743 characters (−71%), about 700 tokens per load, every rule kept.** Each Law, threshold and answer rule is still in SKILL.md, said once, as a hard MUST/NEVER/EVERY with only the listed exceptions; `--verify` flags a skipped Law. Output formats, the quick-reference table, the `--verify` language list, review details and the final checklist moved to `references/REFERENCE.md`, which the agent reads only when needed. The non-standard `triggers:` list was dropped; the `description` carries the same triggers. A test keeps SKILL.md under 3,000 characters.
+- **Rules for other agents 1,697 → 1,452 characters**, the same 7 rules as hard MUST/NEVER/EVERY. They are the block `install_agents.py` writes to `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Cursor, Windsurf, Copilot and Cline rules, and every one of those agents loads it on each request.
+- **Strict, never a dead end.** A Law yields only to the user's explicit request, and the agent says which Law it skips, so a rule never makes it refuse the user. The enforce hooks now name the allowed path: a whole file the user asked for is read with `offset=1, limit=<lines>`; a listing the user asked for runs after the map.
+- **`--verify` reviews your diff before you answer.** After the syntax checks pass, it scans only the lines you added (vs `HEAD`; new files whole).
+  - Red flags: debugger and `console.log` leftovers, swallowed errors (bare `except`, empty `catch`), focused tests (`.only`), conflict markers, hard-coded secrets (masked in the output) and new TODO/FIXME comments. Code flags ignore string literals, so a pattern or message in a string never counts.
+  - Changed signatures: a declaration line that existed in `HEAD` and changed (decorators skipped) lists its uses in files you did not touch. New symbols and moved lines never count.
+  - Up to 3 suggestions grounded in the diff, for the agent to offer the user, never to do unasked: no test imports a changed file, its tests were not updated, new TODOs.
+  - `--no-review` turns it off. On a seeded diff it found all 5 planted problems. On this repository's own 300-line diff (which contains the patterns themselves) it raised no false alarm.
+- **Answers short, not shallow.** The agent rules keep the root cause and why the fix works (1–2 lines), and end with at most 3 suggestions grounded in the code.
+- **Reads show what the code calls.** `surgical_read.py` ends with `# Calls into project code`: each project function or class the shown code calls, with its file, `[La-b]`, signature and first docstring line. The agent sees what a helper does before it guesses.
+  - Python uses the tokenizer and other languages the shared lexer, so calls in strings and comments never count.
+  - `self.x()` resolves inside the class. `module.x()` resolves only to the file named `module`. `obj.x()` resolves only to a single definition in the same file. Built-in type methods (`append`, `map`, …) are never listed. When a name is ambiguous, the line says how many definitions exist instead of guessing.
+  - Up to 8 lines, about 50–250 tokens per read; 0.2–0.4 s with the scan cache. `--no-calls` turns it off.
+- **Plan before the first edit.** SKILL.md and the agent rules ask for a ≤3-line plan from code actually read: where (`path:La-b`), why (root cause), what breaks (callers, tests). If one cannot be filled in, read more.
+- **Big classes by outline.** `surgical_read.py --symbol` on a class over 150 lines prints the class head, any class-level code between members, and one line per member with its `[La-b]`. The agent then reads the member it needs (`--symbol Class.method`); `--full` prints the whole class. In the email scenario this cuts the reads from 4,305 to 2,566 tokens. All four edit tasks in `benchmarks/token_benchmark.py` save 88% together, calls list included (new total row).
+- **Weak files show fewer symbols.** A file scoring under 25% of the best file shows its 3 best symbols instead of 8. It is never cut to a bare name: on the eval, a right file can score as low as 12% of the top. The `--query` map no longer repeats entry points; the full map has them.
+- **`--refs` follows package re-exports.** Files that import a package whose `__init__.py`, `index.ts` or `mod.rs` imports the definition now count as verified callers.
+- **Shorter answers, same content.** SKILL.md and the installed agent rules now list what an answer keeps and what it drops.
+  - Keep: the direct answer, `path:La-b` of each change, decisions, check results, anything failed, skipped or unverified, risks.
+  - Drop: the restated task, step narration, pasted code (cite `path:La-b`) and full logs (≤5 root-cause lines).
+- **Saving tokens never lowers correctness.** New rule: read the full range of anything you edit, and treat the map as a filter, not proof. A name missing from the map is checked with `--find`/`--refs` before anything is called missing or unused. The `--query` footer says so too.
 - **Agent benchmark** (`benchmarks/agent_bench/`): measures the agent, not the tools. Claude Code runs headless on 9 real tasks in pinned `more-itertools` and `tomli` checkouts (7 planted bugs, 1 feature, 1 cross-file rename) under `baseline`, `skill`, `rules` and `enforce`.
   - Each run gets a fresh copy and an empty Claude Code config folder, so the user's own skills, plugins and hooks never take part.
   - A hidden test plus the project's whole suite decide whether the task was solved.

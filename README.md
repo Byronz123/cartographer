@@ -12,7 +12,7 @@ Cartographer is a zero-dependency **Agent Skill** for Claude Code, Cursor, Winds
 1. **Skeleton Survey First.** `map_workspace.py --query "invoice vat"` ranks the 10 most relevant files and shows only the matching classes and functions, with full signatures and exact `[L18-23]` line ranges.
 2. **Surgical Reading Only.** `surgical_read.py --file app/billing.py --start 18 --end 23` loads those 6 lines, not the whole file.
 3. **Telegraphic Breadcrumbs.** A compact `.cartographer_state.md` keeps progress and decisions safe across context compaction, in a few dozen tokens.
-4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file with the language's own parser (Python, JSON, TOML, JS, PHP, Ruby, shell, Go), points at the root-cause line, then lists the project's own test/lint commands to run next.
+4. **Zero-Error Verification.** `checkpoint_manager.py --verify` syntax-checks every changed file with the language's own parser (Python, JSON, TOML, JS, PHP, Ruby, shell, Go), points at the root-cause line, reviews the diff (debugger leftovers, swallowed errors, secrets, new TODOs, changed signatures with untouched callers), suggests next steps grounded in the diff, then lists the project's own test/lint commands to run next.
 
 A clean context window is also a more accurate one: the agent sees the code it needs and no unrelated code to misread.
 
@@ -185,26 +185,28 @@ How the hooks stay safe:
 Measured with [`benchmarks/token_benchmark.py`](benchmarks/token_benchmark.py) on real code (the Python 3.12 standard library and this repository). The task is the same on both sides:
 
 - **Before:** the agent opens only the file(s) containing the target, in full. This assumes no wasted exploration, which flatters the baseline.
-- **After:** one `--query` map plus one `surgical_read.py --symbol` per target.
+- **After:** one `--query` map plus one `surgical_read.py --symbol` per target (for the big `Header` class: its outline, then `Header.encode`).
 
 Tokens ≈ characters ÷ 4 on both sides.
 
 | Scenario | Before: whole files | After: Cartographer | Saved | Target in top 10 |
 |---|---|---|---|---|
-| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,359 | 1,573 | **92%** | ✅ |
-| Fix argparse usage formatting (`argparse.py`) | 25,288 | 4,104 | **84%** | ✅ |
-| Edit email header folding (2 files in `email/`) | 33,790 | 6,236 | **82%** | ✅ |
-| Fix JSON object decoding (small `json/decoder.py`) | 3,131 | 1,721 | **45%** | ✅ |
-| First look at the `email` package (all source vs map) | 96,496 | 2,432 | **97%** | n/a |
-| First look at this repository (all source vs map) | 103,743 | 2,259 | **98%** | n/a |
+| Edit HTTP cookie expiry parsing (`http/cookiejar.py`) | 19,575 | 1,242 | **94%** | ✅ |
+| Fix argparse help formatting (`argparse.py`) | 28,576 | 2,872 | **90%** | ✅ |
+| Edit email header folding (2 files in `email/`) | 35,052 | 4,191 | **88%** | ✅ |
+| Fix JSON decoding of NaN (small `json/decoder.py`) | 3,396 | 1,666 | **51%** | ✅ |
+| **All 4 edit tasks together** | 86,601 | 9,971 | **88%** | |
+| First look at the `email` package (all source vs map) | 98,522 | 2,441 | **98%** | n/a |
+| First look at this repository (all source vs map) | 123,556 | 2,484 | **98%** | n/a |
 
 **Take-aways.**
 
-- Savings grow with file size: about 80–92% when editing inside medium and large files, and 95%+ for first-look exploration.
+- Savings grow with file size: 88–94% when editing inside medium and large files, 88% over all four edit tasks, and 98% for first-look exploration. Reads include the `# Calls into project code` list.
+- The small JSON file saves 51%: the function that has to change is a quarter of the file, and it is read whole. Cartographer never trims code the agent needs to see.
 - Small files save less; SKILL.md allows reading files of 120 lines or fewer normally.
 - Accuracy: in every scenario the file that had to change was ranked in the top 10. In a stress test on 2,775 real Python files (37,715 symbols), every reported `[L…]` range started on its `def`/`class`/decorator line.
 - The exploration rows compare against reading every source file. The map is a capped overview (`--max-chars 12000`), not a full copy. When a repository is too big for the budget, the map reduces per-file detail (25 → 3 symbols) instead of dropping files.
-- The skill itself is cheap to load: `SKILL.md` is about 1.3k tokens. Details live in `references/REFERENCE.md`, which the agent reads only when needed.
+- The skill itself is cheap to load: `SKILL.md` is under 3,000 characters (about 700 tokens; a test keeps it there). Details live in `references/REFERENCE.md`, which the agent reads only when needed.
 
 **Ranking accuracy.** [`benchmarks/ranking_eval.py`](benchmarks/ranking_eval.py) checks 137 queries: "named" ones mention a module, "concept" ones only describe the task, and "holdout" ones were never used for tuning (their misses are hidden from `--verbose`). The corpus is pinned to CPython v3.12.8's `Lib/` (`--stdlib`), so scores do not drift with your Python version. CI fails if top-1 drops below 85% or top-5 below 95%.
 
@@ -332,6 +334,8 @@ python3 scripts/map_workspace.py --json                                 # machin
 # Surgical reading
 python3 scripts/surgical_read.py --file app/billing.py --start 18 --end 23   # ±5 context by default
 python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice.total
+python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice    # class over 150 lines: outline (--full: whole)
+# every read ends with the project functions the code calls, with [La-b] and signature (--no-calls: off)
 python3 scripts/surgical_read.py --file web/app.ts --symbol render --context 0
 python3 scripts/surgical_read.py --file docs/guide.md --symbol "Installation"
 
@@ -411,7 +415,7 @@ Prebuilt targets: Windows x64, Linux x64/ARM64 (static musl), macOS Intel/Apple 
 
 ```text
 cartographer/
-- SKILL.md                        # Agent instructions (4 Laws), ~1.3k tokens
+- SKILL.md                        # Agent instructions (4 Laws), ~700 tokens
 - references/REFERENCE.md         # Errors, tuning, examples, Rust engine (loaded on demand)
 - CHANGELOG.md
 - scripts/map_workspace.py        # Skeleton map, --query ranking, --impact, --changed, --json

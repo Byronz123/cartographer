@@ -161,8 +161,12 @@ class TestSkillDocument(unittest.TestCase):
         self.assertIn("**3 or more files**", text)
         self.assertIn("even if tests already passed", text)
         self.assertEqual(cm.LAW3_FILE_THRESHOLD, 3)
+        ref = (Path(__file__).resolve().parent.parent / "references" / "REFERENCE.md").read_text(encoding="utf-8")
         for tool in ("node --check", "php -l", "ruby -c", "bash -n", "gofmt -e"):
-            self.assertIn(tool, text)
+            self.assertIn(tool, ref)
+        self.assertLessEqual(len(text), 3000, "SKILL.md is loaded on every use: keep it under 3,000 chars")
+        # a Law may yield to the user's explicit request, so the agent never refuses the user
+        self.assertIn("or when the user asks (say which)", text)
 
 
 if __name__ == "__main__":
