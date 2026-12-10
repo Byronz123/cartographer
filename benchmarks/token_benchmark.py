@@ -30,6 +30,9 @@ def chars(path):
     return len(path.read_text(encoding="utf-8", errors="replace"))
 
 
+TOTAL = [0, 0]  # whole-file tokens, Cartographer tokens, over all edit scenarios
+
+
 def scenario(name, root, query, targets):
     """targets: list of (file, symbol) the agent must read/edit."""
     root = Path(root)
@@ -43,6 +46,8 @@ def scenario(name, root, query, targets):
     ranked = re.findall(r"### \d+\. `([^`]+)`", qmap)
     hit = all(f in ranked for f, _ in targets)
     with_cost = len(qmap) + len(reads)
+    TOTAL[0] += baseline
+    TOTAL[1] += with_cost
     print(f"| {name} | {len(files)} file(s), {baseline // 4:,} | {with_cost // 4:,} "
           f"(map {len(qmap) // 4:,} + reads {len(reads) // 4:,}) | {100 * (1 - with_cost / baseline):.0f}% | "
           f"{'yes' if hit else 'NO'} |")
@@ -71,9 +76,12 @@ def main():
     scenario("Change HTTP cookie expiry parsing (stdlib `http`)", LIB / "http", "cookie expires parse",
              [("cookiejar.py", "http2time")])
     scenario("Edit email header folding (stdlib `email`)", LIB / "email", "header fold encode",
-             [("_header_value_parser.py", "_fold_as_ew"), ("header.py", "Header")])
+             # `--symbol Header` gives the big class's outline; the fold logic is in Header.encode.
+             [("_header_value_parser.py", "_fold_as_ew"), ("header.py", "Header"), ("header.py", "Header.encode")])
     scenario("Fix argparse help formatting (stdlib, 1 big file)", LIB, "argparse help formatter",
              [("argparse.py", "HelpFormatter._format_usage")])
+    print(f"| **All 4 edit tasks together** | {TOTAL[0] // 4:,} | {TOTAL[1] // 4:,} | "
+          f"**{100 * (1 - TOTAL[1] / TOTAL[0]):.0f}%** | |")
     exploration("Explore stdlib `email` package", LIB / "email")
     exploration("Explore this repository", REPO)
 

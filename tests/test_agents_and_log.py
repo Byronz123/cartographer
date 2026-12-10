@@ -255,6 +255,9 @@ class TestInstallAgents(InstallCase):
             self.assertIn(phrase, rules)
             self.assertIn(phrase, skill)
         self.assertIn("more than 5 steps or 3+ files", rules)
+        for phrase in ("not in the map ≠ not", "`path:La-b`", "padding", "root cause"):
+            self.assertIn(phrase, rules.replace("Not in", "not in"))
+            self.assertIn(phrase, skill.replace("Not in", "not in"))
 
 
 if __name__ == "__main__":

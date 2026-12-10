@@ -94,7 +94,8 @@ def law2_message(p, n):
             f"  {tool('map_workspace.py')} --find <Name>   (gives the [La-b] range)\n"
             f"  {tool('surgical_read.py')} --file \"{p.as_posix()}\" --start <A> --end <B>\n"
             f"  {tool('surgical_read.py')} --file \"{p.as_posix()}\" --symbol <Class.method>\n"
-            f"or use the Read tool with offset/limit.")
+            f"or use the Read tool with offset/limit. If the user asked for the whole file,\n"
+            f"Read it with offset=1, limit={n} and say so.")
 
 
 def surveyed(mw, root):
@@ -128,7 +129,8 @@ def on_pre_tool_use(event, mw):
                     block(f"Cartographer Law 1: no recursive listing ({label}) before surveying.\n"
                           f"Start with:\n  {tool('map_workspace.py')} --query \"<task keywords>\"\n"
                           f"  {tool('map_workspace.py')}                      (whole-repo overview)\n"
-                          f"After a map exists in this task, targeted find/ls/grep are fine.")
+                          f"After a map exists in this task, targeted find/ls/grep are fine. If the user\n"
+                          f"asked for this listing, run the map first, then the listing.")
 
 
 def recent_events(mw, root):
