@@ -35,27 +35,24 @@ BOM = b"\xef\xbb\xbf"
 
 RULES = """## Cartographer: token-saving code navigation
 
-Run from the project root: `python3 "{skill}/scripts/<tool>.py"` (Windows: `python`).
-Mandatory; a rule yields only to the user's explicit request (say which).
+Run `python3 "{skill}/scripts/<tool>.py"` from the project root (Windows: `python`). MUST: a rule
+yields only to the user's explicit request (say which). Full rules: `{skill}/SKILL.md`.
 
-1. **Survey first.** Never start with `ls -R`, `find`, globs or whole-file reads. Run
-   `map_workspace.py --query "<task words>"` (or `--find Name`) and use its `[La-b]` line ranges.
-2. **Surgical reads.** For files over 120 lines read only the needed block:
-   `surgical_read.py --file F --start A --end B` (or `--symbol Class.method`).
-3. **Impact.** Before changing a signature, export or name: `map_workspace.py --impact F`
-   (or `--refs Name` for every use of one function), then fix every caller it lists.
-4. **Memory for long tasks** (more than 5 steps or 3+ files): `checkpoint_manager.py --init`,
-   then `--update --done ... --next ...` in telegraph style; after context compaction run `--status` first.
-5. **Before saying done:** `checkpoint_manager.py --verify` must pass; fix or explain each `⚠` in its
-   review of your diff; then run its `Next:` checks. On errors use only the first root-cause lines.
-6. **Save tokens, never correctness.** Read the full range of what you edit; not in the map ≠ not
-   in the code (`--find`/`--refs` first). Before the first edit, plan in ≤3 lines from code you read:
-   where (`path:La-b`), why (root cause), what breaks (callers, tests).
-7. **Answer short, not shallow.** Result, `path:La-b`, root cause and why the fix works, check
-   results, failures, risks; drop only padding (no recap, no pasted code or full logs). End with ≤3
-   suggestions grounded in the code; offer them, never do them unasked.
-
-Full rules: `{skill}/SKILL.md`."""
+1. **Survey first.** NEVER start with `ls -R`, `find`, globs or whole-file reads: run
+   `map_workspace.py --query "<task words>"` or `--find Name`. Not in the map ≠ not in the code:
+   `--find`/`--refs` before calling anything missing.
+2. **Surgical reads.** Files over 120 lines only by range: `surgical_read.py --file F --start A
+   --end B` or `--symbol C.m`. Read the full range you edit.
+3. **Impact.** Before changing a signature, export or name: `map_workspace.py --impact F` or
+   `--refs Name`; fix EVERY caller.
+4. **Plan** before the first edit, ≤3 lines from code you read: where `path:La-b`, why (root
+   cause), what breaks.
+5. **Memory** (more than 5 steps or 3+ files, or after compaction): `checkpoint_manager.py --status`
+   first, else `--init`; after each step `--update --done X --next Y`, one telegraphic line.
+6. **Done only after** `checkpoint_manager.py --verify` passes; fix or explain each `⚠`; run its
+   `Next:` checks. Errors: first root-cause lines only.
+7. **Answer short, not shallow:** result, `path:La-b`, root cause and why the fix works, checks,
+   failures, risks; drop only padding (recap, pasted code, full logs). End with ≤3 code-grounded suggestions; offer, never do unasked."""
 
 # name -> (relative path, kind, detection paths). kind: "block" = managed block inside a
 # shared file; "own" = a dedicated rule file.
