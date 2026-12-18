@@ -34,6 +34,7 @@ DEFAULT_MAX_LINES = 400
 MAX_LINE_CHARS = 500
 OUTLINE_LINES = 150  # --symbol on a bigger class prints its head and a member outline (--full: all)
 CALLS_MAX = 8  # project definitions listed under a read ("Calls into project code")
+CALLERS_MAX = 6  # callers listed under a --symbol read ("Called by")
 CALL_SKIP = (set(keyword.kwlist) | set(dir(builtins)) |
              {"if", "for", "while", "switch", "catch", "return", "function", "typeof", "sizeof",
               "new", "super", "match", "require", "println", "printf", "fmt", "func", "fn"})
@@ -481,6 +482,56 @@ def code_root(path):
     return resolved.parent
 
 
+_PROJECT = {}
+
+
+def project_of(path):
+    """(project root, this file relative to it, the map's per-file analysis)."""
+    if path in _PROJECT:
+        return _PROJECT[path]
+    root = code_root(path)
+    resolved = path.resolve()
+    try:
+        here = resolved.relative_to(root).as_posix()
+    except ValueError:
+        root, here = resolved.parent, resolved.name
+    _PROJECT[path] = root, here, map_workspace.scan(root, map_workspace.UNLIMITED_DEPTH)[3]
+    return _PROJECT[path]
+
+
+def project_callers(path, start, end, symbol):
+    """Lines naming who calls the definition at start..end: uses in this file and in the
+    files that import it, each with its enclosing definition and range."""
+    if path.suffix.lower() not in (".py", ".pyw") and path.suffix.lower() not in map_workspace.REGEX_RULES:
+        return []
+    root, here, infos = project_of(path)
+    if here not in infos:
+        return []
+    quals = [q for q, a, _b, _s in map_workspace.qualified_symbols(infos[here].get("symbols") or [])
+             if a == start]
+    name = quals[0] if quals else symbol
+    graph = map_workspace.build_graph(infos, root)
+    found = map_workspace.callers_of(root, infos, graph, here, name, start, end)
+    rows, tests = [], {}
+    for rel, qual, a, b, ns in found:
+        if map_workspace.is_test_path(rel) and not map_workspace.is_test_path(here):
+            tests[rel] = tests.get(rel, 0) + len(ns)
+            continue
+        where = "this file" if rel == here else shown_path(root / rel)
+        who = f"{qual} [L{a}-{b}]" if qual else "outside any mapped definition"
+        rows.append(f"#   {who} → {where} " + ",".join(f"L{n}" for n in ns[:4])
+                    + (f" (+{len(ns) - 4})" if len(ns) > 4 else ""))
+    more = len(rows) - CALLERS_MAX
+    rows = rows[:CALLERS_MAX] + ([f"#   … +{more} more (`map_workspace.py --refs {name}`)"] if more > 0 else [])
+    if tests:
+        listed = ", ".join(shown_path(root / r) for r in sorted(tests)[:3])
+        rows.append(f"#   tests: {listed}" + (f" +{len(tests) - 3} more" if len(tests) > 3 else ""))
+    if not rows:
+        return ["# Called by: nobody in this file or its importers (entry point, framework hook, "
+                "or a dynamic call: `map_workspace.py --refs` to search everywhere)"]
+    return ["# Called by (this file and its importers; check each before changing behaviour):"] + rows
+
+
 def project_calls(path, lines, start, end, owner=None):
     """Lines naming the project definitions the code in start..end calls, so the agent knows
     what a helper does (signature, range, first docstring line) before it guesses.
@@ -501,13 +552,7 @@ def project_calls(path, lines, start, end, owner=None):
              if c[0] not in CALL_SKIP and not c[0].startswith("__") and len(c[0]) >= 2]
     if not calls:
         return []
-    root = code_root(path)
-    resolved = path.resolve()
-    try:
-        here = resolved.relative_to(root).as_posix()
-    except ValueError:
-        root, here = resolved.parent, resolved.name
-    infos = map_workspace.scan(root, map_workspace.UNLIMITED_DEPTH)[3]
+    root, here, infos = project_of(path)
     index, types = {}, set()
     for rel, info in infos.items():
         for qual, a, b, sym in map_workspace.qualified_symbols(info.get("symbols") or []):
@@ -715,6 +760,7 @@ def main(argv=None):
 
     APPROX.clear()
     MEMBERS.clear()
+    _PROJECT.clear()
     path = Path(args.file)
     if not path.is_file():
         out(f"error: '{args.file}' is not a file")
@@ -749,6 +795,8 @@ def main(argv=None):
             if not args.no_calls:
                 owner = args.symbol.rsplit(".", 1)[0] if args.symbol and "." in args.symbol else None
                 rows += project_calls(path, lines, start, min(end, len(lines)), owner)
+                if args.symbol and path.suffix.lower() not in (".md", ".markdown"):
+                    rows += project_callers(path, start, min(end, len(lines)), args.symbol)
         if APPROX:
             rows[0] += f" ⚠ {APPROX[0]}"
         for row in rows:

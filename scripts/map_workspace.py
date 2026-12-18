@@ -116,6 +116,11 @@ JS_ARROW = re.compile(
     r"^\s*(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?"
     r"(\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+?)?\s*=>"
 )
+# `Reply.prototype.send = function (payload) {` / `res.json = function json(obj) {` (ES5 methods).
+JS_ASSIGNED = re.compile(
+    r"^([A-Za-z_$][\w$]*)\.(?:prototype\.)?([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\b\s*\*?\s*"
+    r"(?:[A-Za-z_$][\w$]*)?\s*(\([^)]*\))?"
+)
 # Indented `name(args) {` (class/object methods), incl. get/set/static/async/TS modifiers.
 JS_METHOD = re.compile(
     r"^\s+(?:(?:public|private|protected|static|readonly|async|override|abstract|declare)\s+)*"
@@ -745,9 +750,9 @@ def code_chars(line, state, lang):
 def block_end(lines, start, lang):
     """0-based index of the last line of the block that starts at `start`.
 
-    Brace languages: the matching top-level '}' (braces inside (...) are arguments);
-    strings, char literals, JS regex literals, comments and multi-line strings are
-    skipped. Ruby: the `end` at the same indentation. A declaration ending in ';'
+    Brace languages: the matching top-level '}' (braces inside (...) are arguments, and
+    before the body opens so are braces inside generics like `<S = {}>`); strings, char
+    literals, JS regex literals, comments and multi-line strings are skipped. Ruby: the `end` at the same indentation. A declaration ending in ';'
     before any '{' is a one-line block; in JS a complete one-line expression is too.
     """
     if lang == "rb":
@@ -760,15 +765,24 @@ def block_end(lines, start, lang):
     depth = 0
     opened = False
     parens = 0
+    angles = 0
     state = LexState()
     for i in range(start, len(lines)):
         chars = code_chars(lines[i], state, lang)
-        for c in chars:
+        for k, c in enumerate(chars):
             if c == "(":
                 parens += 1
             elif c == ")":
                 parens = max(0, parens - 1)
-            elif c == "{" and not parens:
+            elif opened or parens:
+                pass
+            elif c == "<" and _opens_generic(chars, k):
+                angles += 1
+            elif c == ">" and angles and (k == 0 or chars[k - 1] not in "=-"):
+                angles -= 1
+            if angles and not opened:
+                continue
+            if c == "{" and not parens:
                 depth += 1
                 opened = True
             elif c == "}" and not parens:
@@ -776,13 +790,20 @@ def block_end(lines, start, lang):
                 if opened and depth <= 0:
                     return i
         code = "".join(chars).rstrip()
-        if not opened and lines[i].rstrip().endswith(";"):
+        if not opened and not angles and lines[i].rstrip().endswith(";"):
             return i
-        if (lang == "js" and not opened and not parens and code
+        if (lang == "js" and not opened and not parens and not angles and code
                 and not code.endswith(_JS_CONTINUES) and not state.mquote and not state.in_block
                 and not _next_code_line_continues(lines, i)):
             return i
     return len(lines) - 1 if opened else start
+
+
+def _opens_generic(chars, k):
+    """`<` right after a name (`class Hono<`, `Vec<`), not `a < b`, `<=`, `<<` or `operator<(`."""
+    before = chars[k - 1] if k else " "
+    after = chars[k + 1] if k + 1 < len(chars) else " "
+    return (before.isalnum() or before in ("_", "$")) and after not in ("(", "=", "<")
 
 
 def _next_code_line_continues(lines, i):
@@ -871,6 +892,11 @@ def extract_regex(text, lang):
                 params = re.sub(r"\s+", " ", params)
                 label = f"{'export ' if arrow.group(1) else ''}const {arrow.group(2)}{params}"
                 found.append((i, ("  ." + label) if _indent(line) else label))
+                continue
+            assigned = JS_ASSIGNED.match(line)
+            if assigned and assigned.group(2) != "exports":
+                sig = re.sub(r"\s+", " ", assigned.group(3) or "()")
+                found.append((i, f"function {assigned.group(1)}.{assigned.group(2)}{sig}"))
                 continue
             method = JS_METHOD.match(line)
             if method and method.group(2) not in JS_NOT_METHOD:
@@ -1486,7 +1512,11 @@ def impact_of(rel, graph, infos, max_depth=3):
         if not frontier:
             break
     stem = posixpath.splitext(posixpath.basename(rel))[0].lower()
-    tests = {f for f in (direct | transitive) if is_test_path(f)}
+    near = set(direct)
+    for f in direct:
+        for n in [f] + ([go_node(f)] if f.endswith(".go") else []):
+            near |= graph.get(n, set())
+    tests = {f for f in near if is_test_path(f) and f != rel}
     if stem and stem not in ("__init__", "index", "main", "mod", "lib"):
         for f in infos:
             if f != rel and is_test_path(f) and stem in posixpath.basename(f).lower():
@@ -2374,7 +2404,9 @@ def build_impact_report(root, targets, max_chars, engine="auto"):
             parts.append("- Direct importers: none found (entry point, dynamic import, or unused)")
         if transitive:
             parts.append(f"- Transitive importers ({len(transitive)}): {short_list(transitive, 10)}")
-        parts.append(f"- Related tests: {short_list(tests) if tests else 'none found'}")
+        far = sum(1 for f in transitive if is_test_path(f) and f not in tests)
+        parts.append(f"- Related tests: {short_list(tests) if tests else 'none found'}"
+                     + (f" (+{far} further away)" if far else ""))
         risk = "HIGH" if len(direct) + len(transitive) >= 10 else "MEDIUM" if direct else "LOW"
         parts += [f"- Risk: **{risk}** — review every importer above before changing public signatures", ""]
     parts.append("> Graph covers Python, JS/TS (relative, tsconfig paths, workspaces), Go, Java/Kotlin, "
@@ -2879,6 +2911,43 @@ def find_references(root, infos, word):
     return out
 
 
+def enclosing_symbol(info, line):
+    """(qualified name, start, end) of the innermost definition around `line`, or None."""
+    best = None
+    for qual, a, b, _sym in qualified_symbols(info.get("symbols") or []):
+        if a <= line <= b and (best is None or b - a < best[2] - best[1]):
+            best = (qual, a, b)
+    return best
+
+
+_IMPORT_LINE = re.compile(r"^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:\*|\{[^}]*\}\s*from\b)|use\s"
+                          r"|(?:const|let|var)\s+[\w{}\s,:]+=\s*require\()")
+
+
+def callers_of(root, infos, graph, rel, name, start, end):
+    """Uses of `name`, defined in `rel` at start..end, in `rel` and the files that import it
+    (Go: its package), grouped by enclosing definition: [(file, qual or None, a, b, [lines])]."""
+    word = name.rsplit(".", 1)[-1]
+    owner = name.rsplit(".", 1)[0].rsplit(".", 1)[-1] if "." in name else None
+    files = set(impact_of(rel, graph, infos)[0]) | {rel}
+    for hub in [f for f in files if posixpath.basename(f) in REEXPORT_FILES]:
+        files |= set(impact_of(hub, graph, infos)[0])
+    if rel.endswith(".go"):
+        files |= {f for f in infos if f.endswith(".go") and posixpath.dirname(f) == posixpath.dirname(rel)}
+    refs = find_references(root, {f: infos[f] for f in files if f in infos}, word)
+    out = []
+    for f in sorted(refs):
+        if owner and f != rel and owner not in (read_text(root / f) or ""):
+            continue  # a method name alone, in a file that never names its class
+        groups = {}
+        for n, src in refs[f]:
+            if (f == rel and start <= n <= end) or _IMPORT_LINE.match(src):
+                continue
+            groups.setdefault(enclosing_symbol(infos[f], n) or (None, 0, 0), []).append(n)
+        out += [(f, qual, a, b, ns) for (qual, a, b), ns in groups.items()]
+    return out
+
+
 def build_refs_report(root, name, max_chars, engine="auto"):
     """Where is NAME used? Definitions first, then uses in files that import a defining
     file (verified by the import graph), then other whole-word matches (unverified)."""
@@ -2955,7 +3024,9 @@ def build_refs_report(root, name, max_chars, engine="auto"):
             tag = " (test)" if is_test_path(rel) else ""
             parts.append(f"### `{rel}`{tag} — {len(hits)} use(s)")
             for n, src in hits[:REFS_PER_FILE]:
-                parts.append(f"- L{n}: `{src[:110] + ('…' if len(src) > 110 else '')}`")
+                enc = None if src.startswith("[defines ") else enclosing_symbol(infos[rel], n)
+                where = f" in `{enc[0]}` [L{enc[1]}-{enc[2]}]" if enc else ""
+                parts.append(f"- L{n}{where}: `{src[:110] + ('…' if len(src) > 110 else '')}`")
             if len(hits) > REFS_PER_FILE:
                 parts.append(f"- … +{len(hits) - REFS_PER_FILE} more")
             parts.append("")

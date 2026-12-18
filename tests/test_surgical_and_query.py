@@ -333,14 +333,34 @@ class TestSurgicalRead(TempProject):
                    "  return [fetchUser(id)].map(String);\n"
                    "}\n")
         _, out, _ = run_main(surgical_read, ["--file", str(self.root / "web/view.js"), "--symbol", "show"])
-        calls = out.split("# Calls into project code", 1)[1]
+        calls = out.split("# Calls into project code", 1)[1].split("# Called by", 1)[0]
         self.assertIn("web/api.js [L1-3]", calls)
         self.assertNotIn("map", calls)
 
     def calls_of(self, rel, symbol):
         _, out, _ = run_main(surgical_read, ["--file", str(self.root / rel), "--symbol", symbol])
         calls = out.split("# Calls into project code", 1)[1] if "# Calls into project code" in out else ""
-        return calls.replace(self.root.as_posix() + "/", "")
+        return calls.split("# Called by", 1)[0].replace(self.root.as_posix() + "/", "")
+
+    def called_by(self, rel, symbol):
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / rel), "--symbol", symbol])
+        return out.split("# Called by", 1)[1].replace(self.root.as_posix() + "/", "")
+
+    def test_called_by_lists_enclosing_callers_and_groups_tests(self):
+        self.write("pyproject.toml", "[project]\nname = 'shop'\n")
+        self.write("app/billing.py", "def tax(x):\n    return x * 2\n\n\ndef total(x):\n    return x + tax(x)\n")
+        self.write("app/api.py", "from app.billing import tax\n\n\ndef quote(x):\n    return tax(x)\n\n\nRATE = tax(1)\n")
+        self.write("app/other.py", "def tax(x):\n    return 0\n\n\ndef use():\n    return tax(1)\n")
+        self.write("tests/test_billing.py", "from app.billing import tax\n\n\ndef test_tax():\n    assert tax(1) == 2\n")
+        called = self.called_by("app/billing.py", "tax")
+        self.assertIn("#   total [L5-6] → this file L6\n", called)
+        self.assertIn("#   quote [L4-5] → app/api.py L5\n", called)
+        self.assertIn("#   outside any mapped definition → app/api.py L8\n", called)
+        self.assertIn("#   tests: tests/test_billing.py", called)
+        self.assertNotIn("other.py", called)  # never imports billing: its own tax
+        self.assertNotIn("api.py L1", called)  # an import is not a call
+        self.assertIn("nobody in this file or its importers", self.called_by("app/api.py", "quote"))
+
 
     def test_calls_resolved_by_type_import_and_alias(self):
         self.write("pyproject.toml", "[project]\nname = 'shop'\n")

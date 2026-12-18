@@ -513,10 +513,25 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
     let mut depth: i64 = 0;
     let mut opened = false;
     let mut parens: i64 = 0;
+    let mut angles: i64 = 0;
     let mut state = LexState::default();
     for (i, line) in lines.iter().enumerate().skip(start) {
         let chars = code_chars(line, &mut state, flavor);
-        for &c in &chars {
+        for (k, &c) in chars.iter().enumerate() {
+            // Before the body opens, braces inside generics (`class Hono<S = {}>`) are types.
+            if !opened && parens == 0 {
+                if c == '<' && opens_generic(&chars, k) {
+                    angles += 1;
+                } else if c == '>'
+                    && angles > 0
+                    && (k == 0 || (chars[k - 1] != '=' && chars[k - 1] != '-'))
+                {
+                    angles -= 1;
+                }
+            }
+            if angles > 0 && !opened && c != '(' && c != ')' {
+                continue;
+            }
             match c {
                 '(' => parens += 1,
                 ')' => parens = (parens - 1).max(0),
@@ -538,6 +553,7 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
         let code: String = chars.iter().collect();
         let code = code.trim_end_matches(crate::text::is_py_space);
         if !opened
+            && angles == 0
             && line
                 .trim_end_matches(crate::text::is_py_space)
                 .ends_with(';')
@@ -547,6 +563,7 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
         if flavor == Flavor::Plain
             && !opened
             && parens == 0
+            && angles == 0
             && !code.is_empty()
             && !JS_CONTINUES.iter().any(|s| code.ends_with(s))
             && state.mquote.is_none()
@@ -561,6 +578,14 @@ pub fn block_end(lines: &[&str], start: usize, flavor: Flavor) -> usize {
     } else {
         start
     }
+}
+
+/// `<` right after a name (`class Hono<`, `Vec<`), not `a < b`, `<=`, `<<` or `operator<(`.
+fn opens_generic(chars: &[char], k: usize) -> bool {
+    let before = if k > 0 { chars[k - 1] } else { ' ' };
+    let after = chars.get(k + 1).copied().unwrap_or(' ');
+    (before.is_alphanumeric() || before == '_' || before == '$')
+        && !matches!(after, '(' | '=' | '<')
 }
 
 /// Per line: does it *start* inside a /* */ comment or a multi-line `...` / """..."""
