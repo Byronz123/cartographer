@@ -112,20 +112,32 @@ Cursor/Windsurf/others: <project>/.agents/skills/cartographer or your agent's sk
 directory). Then read SKILL.md and follow the 4 Laws of Cartographer from now on.
 ```
 
-Prefer doing it yourself?
+### One-command install
+
+Installs the latest release; run it again to update. Needs git and Python 3.8+, never sudo.
 
 ```bash
-# Claude Code (global)
-git clone https://github.com/Byronz123/cartographer ~/.claude/skills/cartographer
+# Claude Code (global): ~/.claude/skills/cartographer
+curl -fsSL https://raw.githubusercontent.com/Byronz123/cartographer/main/install.sh | sh
 
-# Any agent (per project)
-git clone https://github.com/Byronz123/cartographer .agents/skills/cartographer
+# This project, every agent it uses (writes AGENTS.md, .cursor/rules, … as below)
+curl -fsSL https://raw.githubusercontent.com/Byronz123/cartographer/main/install.sh | sh -s -- --project .
 ```
 
 Windows PowerShell:
 
 ```powershell
-git clone https://github.com/Byronz123/cartographer "$HOME\.claude\skills\cartographer"
+irm https://raw.githubusercontent.com/Byronz123/cartographer/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Byronz123/cartographer/main/install.ps1))) -Project .
+```
+
+Options: `--dir DIR`, `--agents all`, `--enforce`, `--ref v1.10.0` (PowerShell: `-Dir`, `-Agents`, `-Enforce`, `-Ref`). Read the script first if you prefer: [install.sh](install.sh), [install.ps1](install.ps1).
+
+Or with git:
+
+```bash
+git clone https://github.com/Byronz123/cartographer ~/.claude/skills/cartographer   # Claude Code (global)
+git clone https://github.com/Byronz123/cartographer .agents/skills/cartographer     # any agent (per project)
 ```
 
 ### Other agents (Cursor, Windsurf, Copilot, Codex, Gemini CLI, Cline)
@@ -218,6 +230,17 @@ Tokens ≈ characters ÷ 4 on both sides.
 | **All (137)** | **86.1%** | **96.4%** |
 
 Version 1.8.0 scored 81.0% top-1 and 92.7% top-5 on the same 137 queries (holdout: 54.5% / 84.8%). Word forms (`producers` = `producer`) now count as full matches, and a small built-in table of programming synonyms (`fifo` ↔ `queue`, `comma separated` → `csv`) bridges plain-language queries to code names.
+
+**Other languages.** 69 more queries run on three backend projects at pinned tags: fastify v5.12.10 (JavaScript), hono v5.0.3 (TypeScript) and gin v1.12.0 (Go). They were written before the first measurement; 17 are holdout. CI fails below 65% top-1 or 85% top-5.
+
+| Project | top-1 | top-5 |
+|---|---|---|
+| fastify (21) | 61.9% | 76.2% |
+| hono (24) | 70.8% | 91.7% |
+| gin (24) | 75.0% | 100% |
+| **All (69)** | **69.6%** | **89.9%** |
+
+Before the 1.10 path changes (file names weigh double, `index.ts` takes its folder's name, `reg-exp` matches `regexp`, `.d.ts` ranks below its code) these were 63.8% / 87.0%. Holdout: 35.3% / 70.6%, unchanged; plain-language queries in these languages remain the weakest spot.
 
 **Speed** (≈2,500 Python files, Windows, `--depth 3`):
 
@@ -335,7 +358,8 @@ python3 scripts/map_workspace.py --json                                 # machin
 python3 scripts/surgical_read.py --file app/billing.py --start 18 --end 23   # ±5 context by default
 python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice.total
 python3 scripts/surgical_read.py --file app/billing.py --symbol Invoice    # class over 150 lines: outline (--full: whole)
-# every read ends with the project functions the code calls, with [La-b] and signature (--no-calls: off)
+# every read ends with the project functions the code calls, with [La-b] and signature (--no-calls: off),
+# resolved by receiver type, imports and aliases; never a guess
 python3 scripts/surgical_read.py --file web/app.ts --symbol render --context 0
 python3 scripts/surgical_read.py --file docs/guide.md --symbol "Installation"
 
@@ -344,8 +368,13 @@ python3 scripts/checkpoint_manager.py --init "VAT fix; tests pass"
 python3 scripts/checkpoint_manager.py --update --next "fix rounding;add 0% test"
 python3 scripts/checkpoint_manager.py --update --done "fix rounding" --files "app/billing.py" --note "Decimal not float"
 python3 scripts/checkpoint_manager.py --status            # --full also shows archived steps
-python3 scripts/checkpoint_manager.py --verify            # git-changed + --files + state; prints next checks
+python3 scripts/checkpoint_manager.py --verify            # syntax + review of your diff (security, slop); next checks
 python3 scripts/checkpoint_manager.py --clean
+python3 scripts/checkpoint_manager.py --learn "orders: api/routes.py:create → services/orders.py:place"  # kept for later sessions
+python3 scripts/checkpoint_manager.py --forget "orders:"
+
+# Audit existing code: security holes, AI slop, leftovers (tests skipped unless --tests)
+python3 scripts/review.py src/ --only security
 ```
 
 </details>
@@ -360,7 +389,8 @@ On Windows use `python` or `py -3` instead of `python3`.
 | Feature | Coverage |
 |---|---|
 | Skeletons + line ranges | **Python** (`ast`: full signatures with type hints and defaults, decorators included). **JS/TS/JSX/TSX** (functions, classes, class methods incl. get/set/#private/constructors, arrow functions). **Go, Rust, Java, Kotlin, C#, Swift, PHP**. Block ends come from one shared lexer that skips strings, char literals, JS regex literals, comments and multi-line strings, and ignores braces inside `(...)`. Code samples inside comments are not reported. **Ruby** (`end` matching). Every symbol gets `[Lstart-end]`. Markdown headings get `[Lline]`. |
-| Relevance ranking | BM25F over file path, definition names, member names, module docstring and other symbol/import text (textbook k1=1.2, b=0.75); camelCase/snake_case aware; prefix and plural matching; English + Indonesian stopwords; quality-gated in CI |
+| Relevance ranking | BM25F over file path, definition names, member names, module docstring and other symbol/import text (textbook k1=1.2, b=0.75); camelCase/snake_case aware; prefix and plural matching; the file's own name weighs double (`index.ts` takes its folder's); English + Indonesian stopwords; quality-gated in CI on Python (CPython stdlib) and on JavaScript, TypeScript and Go (fastify, hono, gin) |
+| Review (`--verify`, `review.py`) | **Security:** SQL and shell built from strings, `eval`, unsafe deserialization, TLS or JWT checks off, fast password hashes, predictable random for secrets, CORS `*`, SSRF, path traversal, secrets in code or logs (masked). **Slop:** comments that repeat the code or narrate the change, placeholders, commented-out code, emoji, name-repeating docstrings. **Leftovers:** debuggers, swallowed errors, `.only`, conflict markers, TODOs |
 | Dependencies | `package.json`, `pyproject.toml` (PEP 621 + Poetry), `Cargo.toml`, `go.mod`, `requirements.txt` |
 | Entry points | `__main__` guards, `func main`, `fn main`, Java/C# `static void main`/`Main`, Kotlin `fun main`, Swift `@main`, `bin` / `main` fields, console scripts, conventional names |
 | Suggested checks | pytest/unittest, ruff, mypy, npm/pnpm/yarn/bun scripts, `tsc`, go, cargo, make, Maven, Gradle, dotnet, Composer, Bundler, SwiftPM |
@@ -420,7 +450,9 @@ cartographer/
 - CHANGELOG.md
 - scripts/map_workspace.py        # Skeleton map, --query ranking, --impact, --changed, --json
 - scripts/surgical_read.py        # Line-exact reader (--start/--end or --symbol)
-- scripts/checkpoint_manager.py   # Telegraphic state + verifier
+- scripts/checkpoint_manager.py   # Telegraphic state, project notes (--learn), verifier + diff review
+- scripts/review.py               # Security / slop / leftover rules; audits existing code
+- install.sh, install.ps1         # One-command install and update
 - scripts/install_agents.py       # Writes the rules for Cursor/Windsurf/Copilot/Codex/Gemini/Cline
 - scripts/hook_guard.py           # Claude Code hooks that enforce the Laws (--enforce)
 - scripts/install_core.py         # Optional Rust engine installer (SHA-256 verified)

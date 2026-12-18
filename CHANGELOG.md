@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Clean, secure code
+
+- **`--verify` reviews security and AI slop** on the lines you added; **`review.py [path]`** audits existing code with the same rules (tests skipped unless `--tests`; exit 1 on a security hit). Each hit names the file and line.
+  - **Security:** SQL built by interpolation or concatenation (Python, JS/TS, Go `Sprintf`, Ruby, PHP); shell commands from strings; `eval`/`exec`/`new Function`; `pickle`, `yaml.load` without SafeLoader, `unserialize`; TLS checks off; JWT signature not checked; passwords with fast hashes; `random`/`Math.random` for secrets; CORS `*`; debug on; unescaped HTML; file paths and URLs from request input; `chmod 777`; `tempfile.mktemp`; secrets in logs; hard-coded keys, tokens, private keys and passwords in URLs (masked).
+  - **Slop:** comments that repeat the next line or narrate the change, placeholders ("rest of the code unchanged"), commented-out code, emoji in comments, docstrings that repeat the function name.
+  - **Leftovers** as before, plus Go's empty `if err != nil {}`.
+  - Precision checked on flask, express, gin, fastapi-template and more-itertools: doc-comment examples, markdown headings and test fixtures no longer raise alarms; this repository audits clean.
+- **Project notes for later sessions.** `checkpoint_manager.py --learn "<fact>"` keeps one-line facts the code can't show (request flow, invariants, why) in `.cartographer_notes.md`, at most 40. `--status` prints them and marks a note whose file is gone; `--query` shows the matching ones; `--forget` removes one.
+- **Rules.** `SKILL.md` (2,980 characters) and the rules for other agents add: clear names and the simplest working code; never a comment that repeats the code, narrates the change, stands in for code or comments code out; backend basics (query parameters, input validation, authorization on every endpoint, secrets from env, TLS, bcrypt/argon2); `--learn` instead of docs nobody asked for.
+
+### Sharper context
+
+- **Calls resolved by evidence.** The `# Calls into project code` list follows receiver types (`x = Repo()`, `x: Repo`, `self.repo = Repo()`, `new Repo()`, Go receivers and parameters), real imports and aliases. Declarations, shadowing parameters and test files are never listed. On 540 functions in five projects: ambiguous labels 40 → 7, links into test files 11 → 1.
+- **`import json` is the standard library**, not a project's `pkg/json`: the import graph (and `--impact`) only matches standard-library names exactly.
+- **Ranking in JavaScript, TypeScript and Go.** The file's own name weighs double, `index.ts`/`__init__.py`/`mod.rs` take their folder's name, `reg-exp` matches `regexp`, `.d.ts`/`.pyi` rank below code, new synonyms (timeout, panic/recover). New eval corpora fastify, hono and gin (69 queries, 17 holdout, CI-gated): top-1 63.8% → 69.6%, top-5 87.0% → 89.9%. Python unchanged at 86.1% / 96.4%.
+
+### Install
+
+- **One command:** `curl -fsSL …/install.sh | sh` (or `install.ps1` on Windows) installs the latest release into `~/.claude/skills`; `--project .` installs into the project and writes its agents' rules. Re-running updates; a folder that is not a Cartographer clone is never overwritten.
+
 ## 1.9.0 — Fewer tokens, sharper context, a self-check before every answer
 
 Highlights: all four edit tasks in `benchmarks/token_benchmark.py` now save **88%** together; `SKILL.md` is **71% smaller**; the right symbol shows up in **12 of 12** test queries (was 8 of 12); file ranking is unchanged (top-1 86.1%, top-5 96.4%).
