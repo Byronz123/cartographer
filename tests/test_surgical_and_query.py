@@ -191,6 +191,18 @@ class TestQuery(TempProject):
         self.assertIn("No file matched query", out)
         self.assertIn("## Tree", out)
 
+    def test_index_files_hyphenated_names_and_declarations(self):
+        self.assertIn("regexp", map_workspace.path_terms("src/router/reg-exp-router/router.ts"))
+        self.assertEqual(map_workspace.path_terms("src/middleware/cors/index.ts").count("cors"), 2)
+        self.write("src/middleware/cors/index.ts", "export const cors = (origin: string) => origin\n")
+        self.write("src/utils/headers.ts", "export const setHeader = (name: string) => name\n")
+        self.write("lib/hooks.js", "function runHooks(list) {\n  return list\n}\nmodule.exports = { runHooks }\n")
+        self.write("types/hooks.d.ts", "export declare function runHooks(list: unknown[]): unknown[]\n")
+        ranked, _ = map_workspace.rank_files(map_workspace.scan(self.root, 99)[3], "cors middleware", 3)
+        self.assertEqual(ranked[0][0], "src/middleware/cors/index.ts")
+        ranked, _ = map_workspace.rank_files(map_workspace.scan(self.root, 99)[3], "run hooks", 3)
+        self.assertEqual(ranked[0][0], "lib/hooks.js")  # the implementation, not its .d.ts
+
     def test_empty_query_rejected(self):
         code, _, err = run_main(map_workspace, ["--path", str(self.root), "--query", "  "])
         self.assertEqual(code, 2)

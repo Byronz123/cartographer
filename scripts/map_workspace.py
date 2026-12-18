@@ -2449,7 +2449,24 @@ def _file_fields(rel, info):
         (doc if sym.startswith("module") else text).extend(tokenize(sym))
     for imp in info.get("imports") or []:
         text.extend(tokenize(imp if isinstance(imp, str) else imp[2] + " " + " ".join(imp[3])))
-    return _Field(tokenize(rel)), _Field(defs), _Field(members), _Field(doc), _Field(text)
+    return _Field(path_terms(rel)), _Field(defs), _Field(members), _Field(doc), _Field(text)
+
+
+_INDEX_NAMES = {"index", "__init__", "mod", "lib", "main"}
+
+
+def path_terms(rel):
+    """Path words, with the file's own name counted twice: `index.ts`, `__init__.py` and
+    `mod.rs` take their folder's name. Hyphenated names also give their joined pairs, so
+    `reg-exp-router` matches `regexp`."""
+    parts = rel.split("/")
+    stem = parts[-1].split(".", 1)[0]
+    name = parts[-2] if stem.lower() in _INDEX_NAMES and len(parts) > 1 else parts[-1].rsplit(".", 1)[0]
+    terms = tokenize(rel) + tokenize(name)
+    for seg in parts:
+        words = [w.lower() for w in re.split(r"[-_.]", seg.rsplit(".", 1)[0] if seg is parts[-1] else seg) if w]
+        terms += [a + b for a, b in zip(words, words[1:]) if a.isalpha() and b.isalpha()]
+    return terms
 
 
 def _term_frequency(term, field, prefix=True):
@@ -2522,9 +2539,11 @@ SYNONYM_GROUPS = (
     "database db sql", "user account", "test spec", "template tmpl", "message msg",
     "request req", "response resp reply", "argument arg param parameter", "option flag",
     "initialize init setup", "validate check verify", "convert transform", "connection conn socket",
+    "timeout deadline", "panic recover recovery",
 )
 SYNONYM_PHRASES = {"comma separated": "csv", "command line": "cli", "regular expression": "regex",
-                   "pretty print": "pprint", "key value": "dict", "file system": "filesystem"}
+                   "pretty print": "pprint", "key value": "dict", "file system": "filesystem",
+                   "too long": "timeout", "time out": "timeout"}
 SYNONYM_WEIGHT = 0.6
 _SYNONYMS = {}
 for _group in SYNONYM_GROUPS:
@@ -2657,6 +2676,8 @@ def rank_files(infos, query, top):
                 score *= 0.5  # prefer implementation files; tests still show up
             if not infos[rel].get("symbols") and not _is_code(rel):
                 score *= 0.3  # data with no symbols (fixtures, JSON, TOML) matched on its path alone
+            if rel.endswith((".d.ts", ".d.mts", ".d.cts", ".pyi")):
+                score *= 0.5  # type declarations: the implementation is what gets read and edited
             results.append((rel, round(score, 1), matched))
     results.sort(key=lambda r: (-r[1], r[0]))
     return results[:top], terms
