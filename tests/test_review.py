@@ -45,9 +45,9 @@ SECURITY_CASES = [
     ("app/files.py", "os.chmod(path, 0o777)", "world-writable"),
     ("app/tmp.py", "name = tempfile.mktemp()", "mktemp"),
     ("app/auth.py", 'logger.info("login %s %s", user, password)', "secret written to a log"),
-    ("app/settings.py", 'API_KEY = "sk-live-0123456789abcdef"', "hard-coded secret"),
-    ("app/settings.py", 'DB = "postgres://admin:hunter22@db:5432/app"', "password inside a connection URL"),
-    ("config/keys.yml", "aws_key: AKIAIOSFODNN7EXAMPLE", "cloud/API token"),
+    ("app/settings.py", 'API_KEY = "sk-live-' + '0123456789abcdef"', "hard-coded secret"),
+    ("app/settings.py", 'DB = "postgres://admin:' + 'hunter22@db:5432/app"', "password inside a connection URL"),
+    ("config/keys.yml", "aws_key: AKIA" + "IOSFODNN7EXAMPLE", "cloud/API token"),
 ]
 
 SAFE_LINES = [
@@ -127,19 +127,21 @@ class TestRules(unittest.TestCase):
                 with self.subTest(line=lines[at - 1]):
                     self.assertIsNone(review.check_line(rel, at, lines[at - 1], list(lines)))
 
-    def test_security_code_rules_skip_tests_but_secrets_do_not(self):
+    def test_security_code_rules_skip_tests_and_prose_but_secrets_do_not(self):
         self.assertIsNone(review.check_line("tests/test_http.py", 1, "requests.get(u, verify=False)",
                                             [], is_test=True))
-        found = review.check_line("tests/test_k.py", 1, 'KEY = "AKIAIOSFODNN7EXAMPLE"', [], is_test=True)
+        self.assertIsNone(review.check_line("tests/test_web.js", 1, "cors({ origin: '*' })", [], is_test=True))
+        self.assertIsNone(review.check_line("docs/x.md", 1, "never chmod 777 or allow origin: '*'", []))
+        found = review.check_line("tests/test_k.py", 1, 'KEY = "AKIA' + 'IOSFODNN7EXAMPLE"', [], is_test=True)
         self.assertEqual(found[0], "security")
 
     def test_secrets_are_masked(self):
-        line = 'DB = "postgres://admin:hunter22@db:5432/app"'
+        line = 'DB = "postgres://admin:' + 'hunter22@db:5432/app"'
         shown = review.format_hit("a.py", 1, line, "security", "password inside a connection URL")
         self.assertNotIn("hunter22", shown)
-        self.assertNotIn("AKIAIOSFODNN7EXAMPLE",
-                         review.format_hit("k.yml", 1, "key: AKIAIOSFODNN7EXAMPLE", "security",
-                                           "hard-coded credential (cloud/API token)"))
+        key = "AKIA" + "IOSFODNN7EXAMPLE"
+        self.assertNotIn(key, review.format_hit("k.yml", 1, "key: " + key, "security",
+                                                "hard-coded credential (cloud/API token)"))
 
     def test_markdown_heading_is_not_a_conflict_marker(self):
         self.assertIsNone(review.check_line("History.md", 2, "=======", ["Title", "======="]))

@@ -702,8 +702,8 @@ def review_report(root, targets):
     lines = []
     problems = flags + notes
     if problems:
-        found = ", ".join(f"{counts[c]} {c}" for c in review.ORDER if counts[c])
-        found += (", " if found else "") + (f"{len(notes)} signature" if notes else "")
+        found = ", ".join([f"{counts[c]} {c}" for c in review.ORDER if counts[c]] +
+                          ([f"{len(notes)} signature"] if notes else []))
         lines.append(f"Review of your diff ({total} added line(s); {found}): fix each ⚠, "
                      "or say in your answer why it stays.")
         lines += problems[:REVIEW_MAX]

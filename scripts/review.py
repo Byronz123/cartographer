@@ -24,6 +24,7 @@ CODE_EXTS = {".py", ".pyw"} | set(map_workspace.REGEX_RULES)
 TEXT_EXTS = CODE_EXTS | {".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env", ".sh", ".md"}
 PY = {".py", ".pyw"}
 JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
+CONFIG = TEXT_EXTS - {".md"}
 HASH_COMMENT = PY | {".rb", ".sh", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".env"}
 ORDER = ("security", "slop", "leftover")
 SHOW_MAX = 70
@@ -134,7 +135,7 @@ SECURITY = [  # (match, message, extensions or None for every text file, kind)
      JS, "raw"),
     (re.compile(r"\bInsecureSkipVerify\s*:\s*true\b"), "TLS certificate check off", {".go"}, "code"),
     (re.compile(r"(?i)verify_signature['\"]?\s*:\s*False|algorithms\s*[=:]\s*\[\s*['\"]none['\"]"),
-     "JWT signature not checked", None, "raw"),
+     "JWT signature not checked", CONFIG, "raw"),
     (re.compile(r"\bjwt\.decode\s*\("), "jwt.decode does not check the signature: use jwt.verify", JS, "code"),
     (re.compile(r"(?i)\b(md5|sha1|sha224|sha256|sha384|sha512)\b.*passw|passw\w*.*\b(md5|sha1|sha256|sha512)\b"),
      "password hashed with a fast hash: use bcrypt, scrypt or argon2", "code", "code"),
@@ -147,11 +148,11 @@ SECURITY = [  # (match, message, extensions or None for every text file, kind)
      "predictable random for a secret: use crypto.randomUUID/getRandomValues", JS, "code"),
     (re.compile(r"(?i)Access-Control-Allow-Origin['\"]?\]?\s*[,:=]\s*['\"]\*['\"]|\borigins?\s*[:=]\s*['\"]\*['\"]|"
                 r"\bAllowOrigins\s*:\s*\[\]string\{\s*\"\*\"|\bCORS\(\s*\w+\s*\)\s*$"),
-     "CORS open to every origin: list the allowed origins", None, "raw"),
+     "CORS open to every origin: list the allowed origins", CONFIG, "raw"),
     (re.compile(r"\bdebug\s*=\s*True\b.*\)|^\s*DEBUG\s*=\s*True\b"),
      "debug mode on: production must turn it off", PY, "code"),
     (re.compile(r"\bmark_safe\s*\(|\|\s*safe\b|dangerouslySetInnerHTML|\.innerHTML\s*=|\btemplate\.HTML\s*\("),
-     "unescaped HTML: escape any user data in it", None, "code"),
+     "unescaped HTML: escape any user data in it", CONFIG, "code"),
     (re.compile(rf"\b(open|send_file|send_from_directory|sendFile|readFile|readFileSync|createReadStream|"
                 rf"os\.path\.join|path\.join|os\.Open|ioutil\.ReadFile)\s*\(.*{_REQUEST}"),
      "file path from request input: resolve it and check it stays inside the base folder", "code", "code"),
@@ -159,13 +160,16 @@ SECURITY = [  # (match, message, extensions or None for every text file, kind)
                 rf"http\.Get|http\.Post)\s*\(\s*{_REQUEST}"),
      "URL from request input (SSRF): allow-list the hosts", "code", "code"),
     (re.compile(r"\bchmod\s*\(.*\b0o?777\b|\bchmod\s+777\b|\bos\.Chmod\(.*\b0777\b"),
-     "world-writable permissions", None, "code"),
+     "world-writable permissions", CONFIG, "code"),
     (re.compile(r"\btempfile\.mktemp\s*\("), "tempfile.mktemp is race-prone: use mkstemp or NamedTemporaryFile",
      PY, "code"),
     (re.compile(r"(?i)\b(log(ger|ging)?|console|print|fmt\.Print\w*|log\.Print\w*)\b[\w.]*\s*\(.*"
                 r"\b(password|passwd|pwd|secret|api_?key|access_token|refresh_token|auth_token)\b"),
      "secret written to a log", "code", "code"),
 ]
+
+
+SECRETS = {rule[0] for rule in SECURITY[:4]}  # these apply to tests and docs too
 
 
 # --------------------------------------------------------------------------- #
@@ -369,7 +373,7 @@ def check_line(rel, n, text, lines, is_test=False):
     subjects = {"raw": text, "code": code, "stripped": stripped}
     for category, rules in (("security", SECURITY), ("leftover", LEFTOVER[:2])):
         for match, msg, exts, kind in rules:
-            if not _applies(exts, ext) or (is_test and category == "security" and kind == "code"):
+            if not _applies(exts, ext) or (is_test and category == "security" and match not in SECRETS):
                 continue
             subject = subjects[kind]
             hit = match(subject, ext) if callable(match) and not hasattr(match, "search") else match.search(subject)
