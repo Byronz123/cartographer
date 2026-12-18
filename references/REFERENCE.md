@@ -11,7 +11,7 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 | Whole-repo overview | `map_workspace.py` (`--path sub/`, `--depth 2`, `--max-chars 25000`) |
 | Read lines / a symbol | `surgical_read.py --file F --start A --end B` / `--symbol Name` |
 | Who depends on a file | `map_workspace.py --impact F` |
-| Every use of a function | `map_workspace.py --refs Invoice.total` |
+| Every use of a function, with its caller | `map_workspace.py --refs Invoice.total` |
 | Work in progress | `map_workspace.py --changed [REF]` |
 | Memory (long tasks) | `checkpoint_manager.py --status / --init / --update / --clean` |
 | Project notes (kept) | `checkpoint_manager.py --learn "<fact>"` / `--forget "<text>"` |
@@ -25,7 +25,8 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 - **Calls into project code.** Every read ends with the project functions and classes the shown code calls: file, `[La-b]`, signature, first docstring line.
   - Resolved on evidence only: `self.x()` inside the class; `obj.x()` when `obj` has a known project type (`obj = Repo()`, `obj: Repo`, `self.repo = Repo()`, `new Repo()`, a Go receiver or parameter); `module.x()` when that module is really imported (`json.dumps` stays the standard library); a plain `x()` from this file, its Go package, a named import, the files it imports, or a single definition.
   - Never listed: built-in type methods (`append`, `map`, …) on unknown objects, parameters and local variables that hold functions, declarations, and test files (from non-test code). An ambiguous name shows how many definitions exist; `--find` it.
-  - `--no-calls` turns the list off.
+- **Called by** (`--symbol` reads). The callers of what you read: each use in this file and in the files that import it (Go: its package), as the enclosing function with `[La-b]` and the line numbers. Import lines are not calls; test files are folded into one `tests:` line. "Nobody" means an entry point, a framework hook or a dynamic call: `--refs` searches everywhere.
+  - `--no-calls` turns both lists off.
 - **Big classes.** `--symbol` on a class over 150 lines prints its head, class-level lines and one line per member with `[La-b]`. Read the member with `--symbol Class.method`, or everything with `--full`.
 
 ## `--verify` in detail

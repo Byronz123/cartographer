@@ -15,7 +15,7 @@ The 4 Laws are MUST: skip one only as written here, or when the user asks (say w
 flags any skipped Law. Details: `$S/references/REFERENCE.md`. Rust engine: ask first.
 
 ## 1. Survey first
-- NEVER start with `ls -R`, `find`, globs or whole-file reads (one `ls` or a named file is OK).
+- NEVER start with `ls -R`, `find`, globs or whole-file reads (one `ls`/named file OK).
   Task → `map_workspace.py --query "<3-6 words>"`; a name → `--find Name`; overview → no flag;
   resume/review → `--changed [main]`. Grep only after the map. `⚠ syntax error` there → report it.
 - Not in the map ≠ not in the code: `--find`/`--refs`/grep BEFORE calling anything missing or unused.
@@ -23,9 +23,10 @@ flags any skipped Law. Details: `$S/references/REFERENCE.md`. Rust engine: ask f
 
 ## 2. Surgical reads
 - File over **120 lines**: NEVER read whole. `surgical_read.py --file F --start A --end B` or
-  `--symbol C.m`; edit by its exact line numbers.
-- Read the FULL range you edit and the `# Calls into project code` you rely on. Plan first, ≤3
-  lines: where `path:La-b` · why (root cause) · breaks (callers, tests). Can't fill one → read more.
+  `--symbol C.m`; edit by exact line numbers.
+- Read the FULL range you edit, plus the `# Calls`/`# Called by` you rely on. Plan first, ≤3
+  lines: where `path:La-b` · why (root cause traced to its source) · breaks (callers, tests, edge
+  cases: empty, error, races). Gap → read or run more, NEVER guess.
 
 ## 3. Memory: **more than 5 steps**, **3 or more files**, resume or compaction
 `checkpoint_manager.py --status` FIRST; trust it (unrelated → ask before `--init --force`); else
@@ -38,14 +39,14 @@ re-run; `✘` in a file you never touched → tell the user. Fix or explain EVER
 Run its `Next:` checks or say why not.
 
 ## Code you write
-- Clear names, small functions, simplest working code. NEVER a comment that repeats the
-  code, narrates the change, stands in for code or comments code out; comment only a hidden why.
+- Clear names, small functions, simplest working code. Comment only a hidden why: NEVER one that
+  repeats code, narrates the change, is a placeholder or dead code.
 - Backend: query parameters, NEVER SQL or shell from strings; validate input at the edge; authorize
   every endpoint; secrets from env; TLS on; bcrypt/argon2; `secrets` RNG.
-- Asked to clean up or harden → `review.py [path]` first.
+- Cleanup or hardening → `review.py [path]` first.
 
 ## Answer: short, not shallow
 Keep: the answer, `path:La-b` per change, root cause + why the fix works, check results, anything
 failed or unverified, risks, the user's one decision. Drop padding: recap, narration, pasted code,
-full logs. NEVER claim what you did not run or read. End with ≤3 code-grounded suggestions; offer,
+logs. NEVER claim what you did not run or read. End with ≤3 code-grounded suggestions; offer,
 never do unasked.
