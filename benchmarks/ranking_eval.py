@@ -114,6 +114,7 @@ def main(argv=None):
     ap.add_argument("--min-top5", type=float, default=0.0)
     ap.add_argument("--corpora", metavar="DIR", help="folder holding the pinned corpora (fastify, hono, gin)")
     ap.add_argument("--fetch", action="store_true", help="with --corpora: clone missing corpora first")
+    ap.add_argument("--only", metavar="LIST", help="comma list of corpora to score (stdlib, repo, fastify, ...)")
     ap.add_argument("--stdlib", metavar="DIR",
                     help=f"CPython Lib/ folder to use as the stdlib corpus (reference: {PINNED_TAG})")
     args = ap.parse_args(argv)
@@ -137,6 +138,9 @@ def main(argv=None):
         print(f"stdlib corpus: this Python {sys.version.split()[0]} (unpinned; reference numbers use "
               f"CPython {PINNED_TAG}, see --stdlib)")
     queries = json.loads((REPO / "benchmarks" / "ranking_queries.json").read_text(encoding="utf-8"))["queries"]
+    if args.only:
+        wanted = {c.strip() for c in args.only.split(",") if c.strip()}
+        queries = [q for q in queries if q["corpus"] in wanted]
     results = evaluate(queries)
     scored = [(q, r, f) for q, r, f in results if r is not None]
     n = len(scored) or 1

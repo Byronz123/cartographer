@@ -48,6 +48,15 @@ jobs:
       - name: Smoke test - agent installer preview
         run: python scripts/install_agents.py --project . --agents all --dry-run
 
+      - name: One-command installer (PowerShell)
+        if: runner.os == 'Windows' && matrix.python == '3.13'
+        shell: pwsh
+        run: |
+          git tag ci-install
+          $env:CARTOGRAPHER_REPO = "file:///" + ($PWD.Path -replace '\\', '/')
+          ./install.ps1 -Dir "$env:RUNNER_TEMP\carto" -Ref ci-install
+          if (-not (Test-Path "$env:RUNNER_TEMP\carto\SKILL.md")) { throw "SKILL.md missing" }
+
   rust:
     name: Rust engine + parity / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -96,4 +105,9 @@ jobs:
 
       - name: Ranking quality gate (top-1 / top-5 on the eval set)
         shell: bash
-        run: python benchmarks/ranking_eval.py --stdlib "$RUNNER_TEMP/cpython/Lib" --min-top1 0.85 --min-top5 0.95
+        run: python benchmarks/ranking_eval.py --stdlib "$RUNNER_TEMP/cpython/Lib" --only stdlib,repo --min-top1 0.85 --min-top5 0.95
+
+      # fastify (JS), hono (TS) and gin (Go) at the tags in ranking_eval.py CORPORA.
+      - name: Ranking quality gate, other languages
+        shell: bash
+        run: python benchmarks/ranking_eval.py --corpora "$RUNNER_TEMP/corpora" --fetch --only fastify,hono,gin --min-top1 0.65 --min-top5 0.85
