@@ -1140,6 +1140,9 @@ def cap_symbols(syms, limit=MAX_SYMBOLS_PER_FILE):
 # --------------------------------------------------------------------------- #
 # Import graph
 # --------------------------------------------------------------------------- #
+STDLIB_MODULES = frozenset(getattr(sys, "stdlib_module_names", ()))
+
+
 def go_node(rel):
     d = posixpath.dirname(rel)
     return f"{d}/*.go" if d else "*.go"
@@ -1360,8 +1363,9 @@ def build_graph(infos, root=None):
 
     def py_lookup_prefixes(dotted):
         parts = dotted.split(".")
+        exact = parts[0] in STDLIB_MODULES  # `import json` is the standard library, not src/pkg/json
         while parts:
-            hit = py_lookup(".".join(parts))
+            hit = py_lookup(".".join(parts), exact)
             if hit:
                 return hit
             parts = parts[:-1]
@@ -1390,7 +1394,7 @@ def build_graph(infos, root=None):
                     add(py_lookup_prefixes(module), rel)
                     continue
                 if level == 0:
-                    hits = [py_lookup(f"{module}.{n}") for n in names]
+                    hits = [py_lookup(f"{module}.{n}", module.split(".")[0] in STDLIB_MODULES) for n in names]
                     hits = [h for h in hits if h]
                     if hits:
                         for h in hits:

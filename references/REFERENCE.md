@@ -23,8 +23,8 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 - Output: `Showing Lines 115-173 of 1,450 total lines`; target lines `120 | …`, ±5 context `115 : …` (`--context N`).
   A read that hits `--max-lines` (default 400) says where to continue. Several reads may go in one shell call.
 - **Calls into project code.** Every read ends with the project functions and classes the shown code calls: file, `[La-b]`, signature, first docstring line.
-  - `self.x()` resolves inside the class; `module.x()` only to the file named `module`; `obj.x()` only to a single definition in the same file.
-  - Built-in type methods (`append`, `map`, …) are never listed. An ambiguous name shows how many definitions exist; `--find` it.
+  - Resolved on evidence only: `self.x()` inside the class; `obj.x()` when `obj` has a known project type (`obj = Repo()`, `obj: Repo`, `self.repo = Repo()`, `new Repo()`, a Go receiver or parameter); `module.x()` when that module is really imported (`json.dumps` stays the standard library); a plain `x()` from this file, its Go package, a named import, the files it imports, or a single definition.
+  - Never listed: built-in type methods (`append`, `map`, …) on unknown objects, parameters and local variables that hold functions, declarations, and test files (from non-test code). An ambiguous name shows how many definitions exist; `--find` it.
   - `--no-calls` turns the list off.
 - **Big classes.** `--symbol` on a class over 150 lines prints its head, class-level lines and one line per member with `[La-b]`. Read the member with `--symbol Class.method`, or everything with `--full`.
 
