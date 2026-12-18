@@ -1,5 +1,5 @@
 {
- "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = CPython's Lib folder without site-packages (reference: v3.12.8 via --stdlib; else the running Python's); 'repo' = this repository. Queries with kind=concept describe the task without naming the module. kind=holdout: concept queries never used for tuning (generalization check). Holdout misses are hidden by --verbose so tuning cannot see them; --show-holdout prints them.",
+ "_doc": "Ranking eval: each query is phrased like an agent's --query; 'expect' lists every acceptable file (paths differ across Python versions). corpus 'stdlib' = CPython's Lib folder without site-packages (reference: v3.12.8 via --stdlib; else the running Python's); 'repo' = this repository; 'fastify' (JavaScript), 'hono' (TypeScript) and 'gin' (Go) = those projects at the tags in ranking_eval.py CORPORA (--corpora DIR, --fetch). Queries with kind=concept describe the task without naming the module. kind=holdout: concept queries never used for tuning (generalization check). Holdout misses are hidden by --verbose so tuning cannot see them; --show-holdout prints them.",
  "queries": [
   {
    "corpus": "stdlib",
@@ -1060,6 +1060,532 @@
    "query": "read stored mail folders",
    "expect": [
     "mailbox.py"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "fastify",
+   "query": "content type parser add custom parser",
+   "expect": [
+    "lib/content-type-parser.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "reply send serialize payload",
+   "expect": [
+    "lib/reply.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "request id generation header",
+   "expect": [
+    "lib/req-id-gen-factory.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "hooks onRequest preHandler run",
+   "expect": [
+    "lib/hooks.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "schema validation compile validator",
+   "expect": [
+    "lib/validation.js",
+    "lib/schemas.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "404 not found handler",
+   "expect": [
+    "lib/four-oh-four.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "error handler default reply",
+   "expect": [
+    "lib/error-handler.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "decorate request reply instance",
+   "expect": [
+    "lib/decorate.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "server listen address port",
+   "expect": [
+    "lib/server.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "logger pino create child",
+   "expect": [
+    "lib/logger-factory.js",
+    "lib/logger-pino.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "route registration method url handler",
+   "expect": [
+    "lib/route.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "plugin override encapsulation skip-override",
+   "expect": [
+    "lib/plugin-override.js"
+   ]
+  },
+  {
+   "corpus": "fastify",
+   "query": "convert thrown error into json response body",
+   "expect": [
+    "lib/error-serializer.js"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "fastify",
+   "query": "automatically add HEAD route for GET routes",
+   "expect": [
+    "lib/head-route.js"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "fastify",
+   "query": "validate the options passed when creating the app",
+   "expect": [
+    "lib/initial-config-validation.js",
+    "lib/config-validator.js"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "fastify",
+   "query": "run user handler after hooks and validation for an incoming request",
+   "expect": [
+    "lib/handle-request.js"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "fastify",
+   "query": "reject request body larger than the limit",
+   "expect": [
+    "lib/content-type-parser.js"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "fastify",
+   "query": "redirect to another url",
+   "expect": [
+    "lib/reply.js"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "fastify",
+   "query": "emit warning for deprecated option",
+   "expect": [
+    "lib/warnings.js"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "fastify",
+   "query": "error codes thrown by the framework",
+   "expect": [
+    "lib/errors.js"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "fastify",
+   "query": "unique symbols used as private keys on instances",
+   "expect": [
+    "lib/symbols.js"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "hono",
+   "query": "cors middleware allow origin headers",
+   "expect": [
+    "src/middleware/cors/index.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "jwt sign verify token",
+   "expect": [
+    "src/utils/jwt/jwt.ts",
+    "src/middleware/jwt/jwt.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "basic auth middleware username password",
+   "expect": [
+    "src/middleware/basic-auth/index.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "etag middleware digest",
+   "expect": [
+    "src/middleware/etag/index.ts",
+    "src/middleware/etag/digest.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "trie router node insert search",
+   "expect": [
+    "src/router/trie-router/node.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "regexp router build matcher",
+   "expect": [
+    "src/router/reg-exp-router/router.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "cookie parse serialize",
+   "expect": [
+    "src/utils/cookie.ts",
+    "src/helper/cookie/index.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "server sent events stream helper",
+   "expect": [
+    "src/helper/streaming/sse.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "secure headers content security policy",
+   "expect": [
+    "src/middleware/secure-headers/secure-headers.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "request body parse form data",
+   "expect": [
+    "src/utils/body.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "compose middleware next",
+   "expect": [
+    "src/compose.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "http exception status response",
+   "expect": [
+    "src/http-exception.ts"
+   ]
+  },
+  {
+   "corpus": "hono",
+   "query": "limit the size of uploaded request bodies",
+   "expect": [
+    "src/middleware/body-limit/index.ts"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "hono",
+   "query": "abort the request when handler takes too long",
+   "expect": [
+    "src/middleware/timeout/index.ts"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "hono",
+   "query": "allow only some client ip addresses",
+   "expect": [
+    "src/middleware/ip-restriction/index.ts"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "hono",
+   "query": "add a unique id to each request",
+   "expect": [
+    "src/middleware/request-id/request-id.ts",
+    "src/middleware/request-id/index.ts"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "hono",
+   "query": "compress response with gzip",
+   "expect": [
+    "src/middleware/compress/index.ts"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "hono",
+   "query": "serve files from a folder",
+   "expect": [
+    "src/middleware/serve-static/index.ts"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "hono",
+   "query": "protect forms against cross site request forgery",
+   "expect": [
+    "src/middleware/csrf/index.ts"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "hono",
+   "query": "check the bearer token in the authorization header",
+   "expect": [
+    "src/middleware/bearer-auth/index.ts"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "hono",
+   "query": "pick the user's preferred language from the request",
+   "expect": [
+    "src/middleware/language/language.ts",
+    "src/middleware/language/index.ts"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "hono",
+   "query": "parse and validate query params against a schema",
+   "expect": [
+    "src/validator/validator.ts"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "hono",
+   "query": "measure server timing for each request",
+   "expect": [
+    "src/middleware/timing/timing.ts",
+    "src/middleware/timing/index.ts"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "hono",
+   "query": "log method path status and elapsed time",
+   "expect": [
+    "src/middleware/logger/index.ts"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "gin",
+   "query": "bind json request body to struct",
+   "expect": [
+    "binding/json.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "render html template",
+   "expect": [
+    "render/html.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "recovery middleware panic",
+   "expect": [
+    "recovery.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "logger middleware format",
+   "expect": [
+    "logger.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "basic auth accounts",
+   "expect": [
+    "auth.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "router group handle relative path",
+   "expect": [
+    "routergroup.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "radix tree add route get value",
+   "expect": [
+    "tree.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "form mapping set field by tag",
+   "expect": [
+    "binding/form_mapping.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "response writer status size written",
+   "expect": [
+    "response_writer.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "context query param default",
+   "expect": [
+    "context.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "debug mode print route",
+   "expect": [
+    "debug.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "clean path",
+   "expect": [
+    "path.go"
+   ]
+  },
+  {
+   "corpus": "gin",
+   "query": "turn a panic into a 500 response",
+   "expect": [
+    "recovery.go"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "gin",
+   "query": "send a redirect to another location",
+   "expect": [
+    "render/redirect.go"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "gin",
+   "query": "validate struct fields after binding",
+   "expect": [
+    "binding/default_validator.go"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "gin",
+   "query": "decode yaml body",
+   "expect": [
+    "binding/yaml.go"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "gin",
+   "query": "set the mode to release or test",
+   "expect": [
+    "mode.go"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "gin",
+   "query": "collect errors attached during a request",
+   "expect": [
+    "errors.go"
+   ],
+   "kind": "concept"
+  },
+  {
+   "corpus": "gin",
+   "query": "read the client ip address behind proxies",
+   "expect": [
+    "context.go"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "gin",
+   "query": "serve static files from a directory",
+   "expect": [
+    "routergroup.go",
+    "fs.go"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "gin",
+   "query": "stream a reader as the response body",
+   "expect": [
+    "render/reader.go"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "gin",
+   "query": "protect json against hijacking with a prefix",
+   "expect": [
+    "render/json.go"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "gin",
+   "query": "map uri path parameters to a struct",
+   "expect": [
+    "binding/uri.go"
+   ],
+   "kind": "holdout"
+  },
+  {
+   "corpus": "gin",
+   "query": "remove duplicate slashes and dots from url",
+   "expect": [
+    "path.go"
    ],
    "kind": "holdout"
   }
