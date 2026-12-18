@@ -52,7 +52,8 @@ DEFAULT_IGNORES = {
     ".tox", ".cache", "coverage", ".turbo", "target", ".svelte-kit", ".nuxt",
     ".gradle", ".terraform", "vendor", "bower_components", ".parcel-cache",
 }
-IGNORED_FILES = {".cartographer_state.md", ".DS_Store", "Thumbs.db"}
+NOTES_FILE = ".cartographer_notes.md"  # durable project facts, written with checkpoint_manager --learn
+IGNORED_FILES = {".cartographer_state.md", NOTES_FILE, ".DS_Store", "Thumbs.db"}
 BINARY_EXT = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".pdf", ".zip",
     ".tar", ".gz", ".7z", ".rar", ".exe", ".dll", ".so", ".dylib", ".bin",
@@ -114,6 +115,11 @@ JS_KINDS = ["export default", "function", "class", "interface", "type", "enum", 
 JS_ARROW = re.compile(
     r"^\s*(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?"
     r"(\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+?)?\s*=>"
+)
+# `Reply.prototype.send = function (payload) {` / `res.json = function json(obj) {` (ES5 methods).
+JS_ASSIGNED = re.compile(
+    r"^([A-Za-z_$][\w$]*)\.(?:prototype\.)?([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\b\s*\*?\s*"
+    r"(?:[A-Za-z_$][\w$]*)?\s*(\([^)]*\))?"
 )
 # Indented `name(args) {` (class/object methods), incl. get/set/static/async/TS modifiers.
 JS_METHOD = re.compile(
@@ -744,9 +750,9 @@ def code_chars(line, state, lang):
 def block_end(lines, start, lang):
     """0-based index of the last line of the block that starts at `start`.
 
-    Brace languages: the matching top-level '}' (braces inside (...) are arguments);
-    strings, char literals, JS regex literals, comments and multi-line strings are
-    skipped. Ruby: the `end` at the same indentation. A declaration ending in ';'
+    Brace languages: the matching top-level '}' (braces inside (...) are arguments, and
+    before the body opens so are braces inside generics like `<S = {}>`); strings, char
+    literals, JS regex literals, comments and multi-line strings are skipped. Ruby: the `end` at the same indentation. A declaration ending in ';'
     before any '{' is a one-line block; in JS a complete one-line expression is too.
     """
     if lang == "rb":
@@ -759,15 +765,24 @@ def block_end(lines, start, lang):
     depth = 0
     opened = False
     parens = 0
+    angles = 0
     state = LexState()
     for i in range(start, len(lines)):
         chars = code_chars(lines[i], state, lang)
-        for c in chars:
+        for k, c in enumerate(chars):
             if c == "(":
                 parens += 1
             elif c == ")":
                 parens = max(0, parens - 1)
-            elif c == "{" and not parens:
+            elif opened or parens:
+                pass
+            elif c == "<" and _opens_generic(chars, k):
+                angles += 1
+            elif c == ">" and angles and (k == 0 or chars[k - 1] not in "=-"):
+                angles -= 1
+            if angles and not opened:
+                continue
+            if c == "{" and not parens:
                 depth += 1
                 opened = True
             elif c == "}" and not parens:
@@ -775,13 +790,20 @@ def block_end(lines, start, lang):
                 if opened and depth <= 0:
                     return i
         code = "".join(chars).rstrip()
-        if not opened and lines[i].rstrip().endswith(";"):
+        if not opened and not angles and lines[i].rstrip().endswith(";"):
             return i
-        if (lang == "js" and not opened and not parens and code
+        if (lang == "js" and not opened and not parens and not angles and code
                 and not code.endswith(_JS_CONTINUES) and not state.mquote and not state.in_block
                 and not _next_code_line_continues(lines, i)):
             return i
     return len(lines) - 1 if opened else start
+
+
+def _opens_generic(chars, k):
+    """`<` right after a name (`class Hono<`, `Vec<`), not `a < b`, `<=`, `<<` or `operator<(`."""
+    before = chars[k - 1] if k else " "
+    after = chars[k + 1] if k + 1 < len(chars) else " "
+    return (before.isalnum() or before in ("_", "$")) and after not in ("(", "=", "<")
 
 
 def _next_code_line_continues(lines, i):
@@ -870,6 +892,11 @@ def extract_regex(text, lang):
                 params = re.sub(r"\s+", " ", params)
                 label = f"{'export ' if arrow.group(1) else ''}const {arrow.group(2)}{params}"
                 found.append((i, ("  ." + label) if _indent(line) else label))
+                continue
+            assigned = JS_ASSIGNED.match(line)
+            if assigned and assigned.group(2) != "exports":
+                sig = re.sub(r"\s+", " ", assigned.group(3) or "()")
+                found.append((i, f"function {assigned.group(1)}.{assigned.group(2)}{sig}"))
                 continue
             method = JS_METHOD.match(line)
             if method and method.group(2) not in JS_NOT_METHOD:
@@ -1139,6 +1166,9 @@ def cap_symbols(syms, limit=MAX_SYMBOLS_PER_FILE):
 # --------------------------------------------------------------------------- #
 # Import graph
 # --------------------------------------------------------------------------- #
+STDLIB_MODULES = frozenset(getattr(sys, "stdlib_module_names", ()))
+
+
 def go_node(rel):
     d = posixpath.dirname(rel)
     return f"{d}/*.go" if d else "*.go"
@@ -1359,8 +1389,9 @@ def build_graph(infos, root=None):
 
     def py_lookup_prefixes(dotted):
         parts = dotted.split(".")
+        exact = parts[0] in STDLIB_MODULES  # `import json` is the standard library, not src/pkg/json
         while parts:
-            hit = py_lookup(".".join(parts))
+            hit = py_lookup(".".join(parts), exact)
             if hit:
                 return hit
             parts = parts[:-1]
@@ -1389,7 +1420,7 @@ def build_graph(infos, root=None):
                     add(py_lookup_prefixes(module), rel)
                     continue
                 if level == 0:
-                    hits = [py_lookup(f"{module}.{n}") for n in names]
+                    hits = [py_lookup(f"{module}.{n}", module.split(".")[0] in STDLIB_MODULES) for n in names]
                     hits = [h for h in hits if h]
                     if hits:
                         for h in hits:
@@ -1481,7 +1512,11 @@ def impact_of(rel, graph, infos, max_depth=3):
         if not frontier:
             break
     stem = posixpath.splitext(posixpath.basename(rel))[0].lower()
-    tests = {f for f in (direct | transitive) if is_test_path(f)}
+    near = set(direct)
+    for f in direct:
+        for n in [f] + ([go_node(f)] if f.endswith(".go") else []):
+            near |= graph.get(n, set())
+    tests = {f for f in near if is_test_path(f) and f != rel}
     if stem and stem not in ("__init__", "index", "main", "mod", "lib"):
         for f in infos:
             if f != rel and is_test_path(f) and stem in posixpath.basename(f).lower():
@@ -2221,6 +2256,18 @@ def skeleton_blocks(infos, files, survey=False, cap=MAX_SYMBOLS_PER_FILE):
     return manifests, blocks, test_lines
 
 
+def read_notes(root):
+    """Project notes: one fact per `- ` line of .cartographer_notes.md."""
+    text = read_text(Path(root) / NOTES_FILE) or ""
+    return [line[2:].strip() for line in text.splitlines() if line.startswith("- ") and line[2:].strip()]
+
+
+def notes_for(notes, terms):
+    """Notes sharing a word stem with the query terms, in file order."""
+    stems = {_stem(t) for t in terms}
+    return [n for n in notes if stems & {_stem(t) for t in tokenize(n)}]
+
+
 def build_report(root, depth, max_chars, engine="auto"):
     root, entries, stats, infos, engine_label = scan(root, depth, engine)
     graph = build_graph(infos, root)
@@ -2242,6 +2289,9 @@ def build_report(root, depth, max_chars, engine="auto"):
         f"**File types:** {lang_line}",
     ]
     middle = [""]
+    notes = read_notes(root)
+    if notes:
+        middle += [f"## Project Notes (`{NOTES_FILE}`)", ""] + [f"- {n}" for n in notes] + [""]
     if entries_found:
         middle += ["## Entry Points", ""] + [f"- {e}" for e in entries_found[:MAX_LIST]] + [""]
     signal_lines = []
@@ -2354,7 +2404,9 @@ def build_impact_report(root, targets, max_chars, engine="auto"):
             parts.append("- Direct importers: none found (entry point, dynamic import, or unused)")
         if transitive:
             parts.append(f"- Transitive importers ({len(transitive)}): {short_list(transitive, 10)}")
-        parts.append(f"- Related tests: {short_list(tests) if tests else 'none found'}")
+        far = sum(1 for f in transitive if is_test_path(f) and f not in tests)
+        parts.append(f"- Related tests: {short_list(tests) if tests else 'none found'}"
+                     + (f" (+{far} further away)" if far else ""))
         risk = "HIGH" if len(direct) + len(transitive) >= 10 else "MEDIUM" if direct else "LOW"
         parts += [f"- Risk: **{risk}** — review every importer above before changing public signatures", ""]
     parts.append("> Graph covers Python, JS/TS (relative, tsconfig paths, workspaces), Go, Java/Kotlin, "
@@ -2429,7 +2481,24 @@ def _file_fields(rel, info):
         (doc if sym.startswith("module") else text).extend(tokenize(sym))
     for imp in info.get("imports") or []:
         text.extend(tokenize(imp if isinstance(imp, str) else imp[2] + " " + " ".join(imp[3])))
-    return _Field(tokenize(rel)), _Field(defs), _Field(members), _Field(doc), _Field(text)
+    return _Field(path_terms(rel)), _Field(defs), _Field(members), _Field(doc), _Field(text)
+
+
+_INDEX_NAMES = {"index", "__init__", "mod", "lib", "main"}
+
+
+def path_terms(rel):
+    """Path words, with the file's own name counted twice: `index.ts`, `__init__.py` and
+    `mod.rs` take their folder's name. Hyphenated names also give their joined pairs, so
+    `reg-exp-router` matches `regexp`."""
+    parts = rel.split("/")
+    stem = parts[-1].split(".", 1)[0]
+    name = parts[-2] if stem.lower() in _INDEX_NAMES and len(parts) > 1 else parts[-1].rsplit(".", 1)[0]
+    terms = tokenize(rel) + tokenize(name)
+    for seg in parts:
+        words = [w.lower() for w in re.split(r"[-_.]", seg.rsplit(".", 1)[0] if seg is parts[-1] else seg) if w]
+        terms += [a + b for a, b in zip(words, words[1:]) if a.isalpha() and b.isalpha()]
+    return terms
 
 
 def _term_frequency(term, field, prefix=True):
@@ -2502,9 +2571,11 @@ SYNONYM_GROUPS = (
     "database db sql", "user account", "test spec", "template tmpl", "message msg",
     "request req", "response resp reply", "argument arg param parameter", "option flag",
     "initialize init setup", "validate check verify", "convert transform", "connection conn socket",
+    "timeout deadline", "panic recover recovery",
 )
 SYNONYM_PHRASES = {"comma separated": "csv", "command line": "cli", "regular expression": "regex",
-                   "pretty print": "pprint", "key value": "dict", "file system": "filesystem"}
+                   "pretty print": "pprint", "key value": "dict", "file system": "filesystem",
+                   "too long": "timeout", "time out": "timeout"}
 SYNONYM_WEIGHT = 0.6
 _SYNONYMS = {}
 for _group in SYNONYM_GROUPS:
@@ -2637,6 +2708,8 @@ def rank_files(infos, query, top):
                 score *= 0.5  # prefer implementation files; tests still show up
             if not infos[rel].get("symbols") and not _is_code(rel):
                 score *= 0.3  # data with no symbols (fixtures, JSON, TOML) matched on its path alone
+            if rel.endswith((".d.ts", ".d.mts", ".d.cts", ".pyi")):
+                score *= 0.5  # type declarations: the implementation is what gets read and edited
             results.append((rel, round(score, 1), matched))
     results.sort(key=lambda r: (-r[1], r[0]))
     return results[:top], terms
@@ -2697,6 +2770,9 @@ def build_query_report(root, depth, max_chars, query, top, engine="auto"):
     if data_only:
         parts += [f"Also matched by file name only (data, no symbols): {short_list(data_only, 5)}", ""]
     # No entry points or layout here: the full map has them; a query is about the files above.
+    notes = notes_for(read_notes(root), terms)
+    if notes:
+        parts += ["## Project Notes (matching)", ""] + [f"- {n}" for n in notes[:5]] + [""]
     if checks:
         parts += ["## Suggested Checks", "", "- " + "; ".join(f"`{c}`" for c in checks), ""]
     parts.append("> Read code with `surgical_read.py --file <path> --start <L> --end <L>` "
@@ -2835,6 +2911,43 @@ def find_references(root, infos, word):
     return out
 
 
+def enclosing_symbol(info, line):
+    """(qualified name, start, end) of the innermost definition around `line`, or None."""
+    best = None
+    for qual, a, b, _sym in qualified_symbols(info.get("symbols") or []):
+        if a <= line <= b and (best is None or b - a < best[2] - best[1]):
+            best = (qual, a, b)
+    return best
+
+
+_IMPORT_LINE = re.compile(r"^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:\*|\{[^}]*\}\s*from\b)|use\s"
+                          r"|(?:const|let|var)\s+[\w{}\s,:]+=\s*require\()")
+
+
+def callers_of(root, infos, graph, rel, name, start, end):
+    """Uses of `name`, defined in `rel` at start..end, in `rel` and the files that import it
+    (Go: its package), grouped by enclosing definition: [(file, qual or None, a, b, [lines])]."""
+    word = name.rsplit(".", 1)[-1]
+    owner = name.rsplit(".", 1)[0].rsplit(".", 1)[-1] if "." in name else None
+    files = set(impact_of(rel, graph, infos)[0]) | {rel}
+    for hub in [f for f in files if posixpath.basename(f) in REEXPORT_FILES]:
+        files |= set(impact_of(hub, graph, infos)[0])
+    if rel.endswith(".go"):
+        files |= {f for f in infos if f.endswith(".go") and posixpath.dirname(f) == posixpath.dirname(rel)}
+    refs = find_references(root, {f: infos[f] for f in files if f in infos}, word)
+    out = []
+    for f in sorted(refs):
+        if owner and f != rel and owner not in (read_text(root / f) or ""):
+            continue  # a method name alone, in a file that never names its class
+        groups = {}
+        for n, src in refs[f]:
+            if (f == rel and start <= n <= end) or _IMPORT_LINE.match(src):
+                continue
+            groups.setdefault(enclosing_symbol(infos[f], n) or (None, 0, 0), []).append(n)
+        out += [(f, qual, a, b, ns) for (qual, a, b), ns in groups.items()]
+    return out
+
+
 def build_refs_report(root, name, max_chars, engine="auto"):
     """Where is NAME used? Definitions first, then uses in files that import a defining
     file (verified by the import graph), then other whole-word matches (unverified)."""
@@ -2911,7 +3024,9 @@ def build_refs_report(root, name, max_chars, engine="auto"):
             tag = " (test)" if is_test_path(rel) else ""
             parts.append(f"### `{rel}`{tag} — {len(hits)} use(s)")
             for n, src in hits[:REFS_PER_FILE]:
-                parts.append(f"- L{n}: `{src[:110] + ('…' if len(src) > 110 else '')}`")
+                enc = None if src.startswith("[defines ") else enclosing_symbol(infos[rel], n)
+                where = f" in `{enc[0]}` [L{enc[1]}-{enc[2]}]" if enc else ""
+                parts.append(f"- L{n}{where}: `{src[:110] + ('…' if len(src) > 110 else '')}`")
             if len(hits) > REFS_PER_FILE:
                 parts.append(f"- … +{len(hits) - REFS_PER_FILE} more")
             parts.append("")

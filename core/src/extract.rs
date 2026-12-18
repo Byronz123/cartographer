@@ -50,6 +50,13 @@ static JS_ARROW: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("js arrow")
 });
+static JS_ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^([A-Za-z_$][\w$]*)\.(?:prototype\.)?([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\b\s*\*?\s*",
+        r"(?:[A-Za-z_$][\w$]*)?\s*(\([^)]*\))?"
+    ))
+    .expect("js assigned")
+});
 static JS_METHOD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^\s+(?:(?:public|private|protected|static|readonly|async|override|abstract|declare)\s+)*",
@@ -215,6 +222,17 @@ pub fn extract_regex(text: &str, lang: Lang) -> Vec<String> {
                     ));
                     continue;
                 }
+                if let Some(a) = JS_ASSIGNED.captures(line) {
+                    if group(&a, 2) != "exports" {
+                        let sig = group(&a, 3);
+                        let sig = WS_RUN.replace_all(if sig.is_empty() { "()" } else { sig }, " ");
+                        found.push((
+                            idx,
+                            format!("function {}.{}{sig}", group(&a, 1), group(&a, 2)),
+                        ));
+                        continue;
+                    }
+                }
                 if let Some(mm) = JS_METHOD.captures(line) {
                     let name = group(&mm, 2);
                     let sig = group(&mm, 3);
@@ -372,6 +390,30 @@ mod tests {
         assert_eq!(syms[1], "export class Client [L2]");
         assert_eq!(syms[2], "export default App [L3]");
         assert_eq!(js_imports(src), vec!["./x", "./side", "./y"]);
+    }
+
+    #[test]
+    fn generics_and_es5_methods() {
+        let ts = "class Hono<\n  S = {},\n> {\n  route(p: string) {\n    return this\n  }\n}\n\
+                  type Req = Wrap<{\n  Body: string;\n}>\nfunction less(a, b) {\n  return a < b\n}\n";
+        assert_eq!(
+            extract_regex(ts, Lang::Js),
+            vec![
+                "class Hono [L1-7]",
+                "  .route(p: string) [L4-6]",
+                "type Req [L8-10]",
+                "function less(a, b) [L11-13]"
+            ]
+        );
+        let js = "Reply.prototype.send = function (payload) {\n  return this\n}\n\
+                  res.json = function json (obj) {\n}\nmodule.exports = function build () {}\n";
+        assert_eq!(
+            extract_regex(js, Lang::Js),
+            vec![
+                "function Reply.send(payload) [L1-3]",
+                "function res.json(obj) [L4-5]"
+            ]
+        );
     }
 
     #[test]

@@ -152,6 +152,10 @@ class TestParity(TempProject):
         w("src/a.tsx", "import { fmt } from './utils/format.js'\nexport default class Page {}\n")
         w("src/b.ts", "import { fmt } from '@/utils'\nconst x = require('./a')\nconst y = import('./c')\n")
         w("src/c.ts", "import {\n  fmt,\n} from \"./utils/format\"\nexport abstract class Base {}\n")
+        w("src/g.ts", "class Hono<\n  E = {},\n> {\n  route(p: string) {\n    return this\n  }\n}\n"
+                      "type Req = Wrap<{\n  Body: string;\n}>\nfunction less(a, b) {\n  return a < b && b > 0\n}\n")
+        w("src/r.js", "Reply.prototype.send = function (payload) {\n  return this\n}\n"
+                      "res.json = function json (obj) {\n  return obj\n}\nmodule.exports = function build () {}\n")
         w("src/many.js", "\n".join(f"export function f{i}(a) {{}}" for i in range(40)))
         w("go.mod", "module example.com/app\n\ngo 1.22\n\nrequire (\n\tgithub.com/gin-gonic/gin v1.9.0\n)\n")
         w("internal/store/store.go", "package store\ntype Repo[T any] struct {}\ntype Reader interface {}\n"

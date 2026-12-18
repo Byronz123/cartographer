@@ -138,6 +138,24 @@ class TestLanguageSkeletons(LangCase):
                          ["export function Card({ title, body }) [L1-5]", "export const Row({ a }) [L6-8]"])
         self.assertEqual(m.analyze(self.root / "s.go", "s.go")["symbols"], ["func Use(x struct{ a int }) [L2-4]"])
 
+    def test_braces_inside_generics_and_es5_methods(self):
+        self.write("g.ts", "class Hono<\n  E = {},\n  S extends Schema = {},\n> {\n  route(p: string) {\n"
+                           "    return this\n  }\n}\n"
+                           "type Req = Wrap<{\n  Body: string;\n  Query: number;\n}>\n"
+                           "function less(a: number, b: number) {\n  return a < b && b > 0\n}\n")
+        self.write("r.js", "function Reply (res) {\n  this.raw = res\n}\n"
+                           "Reply.prototype.send = function (payload) {\n  return this\n}\n"
+                           "res.json = function json (obj) {\n  return obj\n}\n"
+                           "module.exports = function build () {\n  return 1\n}\n")
+        self.assertEqual(m.analyze(self.root / "g.ts", "g.ts")["symbols"],
+                         ["class Hono [L1-8]", "  .route(p: string) [L5-7]", "type Req [L9-12]",
+                          "function less(a: number, b: number) [L13-15]"])
+        self.assertEqual(m.analyze(self.root / "r.js", "r.js")["symbols"],
+                         ["function Reply(res) [L1-3]", "function Reply.send(payload) [L4-6]",
+                          "function res.json(obj) [L7-9]"])
+        _, out, _ = run_main(m, ["--path", str(self.root), "--engine", "python", "--find", "Reply.send"])
+        self.assertIn("`r.js` — function Reply.send(payload) [L4-6]", out)
+
     def test_code_samples_in_comments_are_not_declarations(self):
         src = ("/**\n * Example:\n * <pre>{@code\nstatic class Fake extends Base {\n  void fake() { }\n}\n"
                " * }</pre>\n */\npublic class Real {\n    void work() {\n    }\n}\n"

@@ -53,9 +53,9 @@ class TestRefs(TempProject):
         self.assertIn("- `app/billing.py` — .def total() [L2-3]", out)
         verified = out.split("## Uses in the defining file and its direct importers")[1].split("## Other")[0]
         self.assertIn("### `app/report.py` — 1 use(s)", verified)
-        self.assertIn("- L6: `return inv.total() + Invoice().total()`", verified)
+        self.assertIn("- L6 in `render` [L3-6]: `return inv.total() + Invoice().total()`", verified)
         self.assertIn("### `app/billing.py` — 1 use(s)", verified)
-        self.assertIn("- L6: `return inv.total()`", verified)
+        self.assertIn("- L6 in `summary` [L5-6]: `return inv.total()`", verified)
         self.assertIn("### `tests/test_billing.py` (test) — 1 use(s)", verified)
         # Cart never mentions Invoice: a same-named method elsewhere is not a use.
         self.assertNotIn("app/cart.py", out)
@@ -79,7 +79,7 @@ class TestRefs(TempProject):
                    "class Http(Base):\n    def send(self):\n        return super().send()\n")
         _, out, _ = self.refs("Base.send")
         self.assertIn("- L3: `[defines Http.send] def send(self):`", out)
-        self.assertIn("- L4: `return super().send()`", out)
+        self.assertIn("- L4 in `Http.send` [L3-4]: `return super().send()`", out)
 
     def test_javascript_skips_strings_and_comments(self):
         self.write("src/price.js", "export function applyTax(x) {\n  return x * 1.2;\n}\n")
@@ -93,7 +93,7 @@ class TestRefs(TempProject):
         self.assertEqual(code, 0)
         self.assertIn("### `src/cart.js` — 2 use(s)", out)
         self.assertIn("- L1: `import { applyTax } from './price.js';`", out)
-        self.assertIn("- L6: `export const total = (x) => applyTax(x);`", out)
+        self.assertIn("- L6 in `total` [L6-6]: `export const total = (x) => applyTax(x);`", out)
         self.assertNotIn("in a comment", out)
         self.assertNotIn("in a string", out)
         self.assertNotIn("block comment", out)
@@ -105,7 +105,7 @@ class TestRefs(TempProject):
                    "func main() {\n\t_ = tax.Apply(1)\n\t_ = ApplyAll\n}\n")
         _, out, _ = self.refs("Apply")
         self.assertIn("### `main.go` — 1 use(s)", out)
-        self.assertIn("- L6: `_ = tax.Apply(1)`", out)
+        self.assertIn("- L6 in `main` [L5-8]: `_ = tax.Apply(1)`", out)
         self.assertNotIn("ApplyAll", out)
 
     def test_unknown_name_and_bad_input(self):

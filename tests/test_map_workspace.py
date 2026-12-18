@@ -145,6 +145,13 @@ class TestSignalsAndGraph(TempProject):
         self.assertIn("Transitive importers (1): `app/main.py`", out)
         self.assertIn("Related tests: `tests/test_models.py`", out)
 
+    def test_impact_related_tests_are_the_near_ones(self):
+        self.build_python_project()
+        self.write("tests/test_main.py", "import app.main\n")
+        self.write("tests/test_routes.py", "import app.routes\n")
+        _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--impact", "app/models.py"])
+        self.assertIn("Related tests: `tests/test_models.py`, `tests/test_routes.py` (+1 further away)", out)
+
     def test_impact_missing_file(self):
         self.write("a.py", "")
         _, out, _ = run_main(map_workspace, ["--path", str(self.root), "--impact", "ghost.py"])

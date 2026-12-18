@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import map_workspace  # noqa: E402  (same directory, stdlib only)
+import review  # noqa: E402
 from map_workspace import git_changed_files  # noqa: E402
 
 try:
@@ -270,8 +271,73 @@ def cmd_update(root, done, nxt, files, note, active):
     return 0
 
 
+NOTES_MAX = 40
+NOTES_HEAD = ("# Project notes\n\n> Facts an agent needs and the code can't show: flow, invariants, why. "
+              "One line each. Edit with `checkpoint_manager.py --learn` / `--forget`.\n\n")
+
+
+def notes_path(root):
+    return Path(root).resolve() / map_workspace.NOTES_FILE
+
+
+def write_notes(root, notes):
+    path = notes_path(root)
+    if not notes:
+        if path.is_file():
+            path.unlink()
+        return
+    write_atomic(path, NOTES_HEAD + "".join(f"- {n}\n" for n in notes))
+
+
+def cmd_learn(root, fact):
+    if not fact:
+        out("error: the note must not be empty")
+        return 2
+    notes = map_workspace.read_notes(root)
+    if any(n.lower() == fact.lower() for n in notes):
+        out(f"Already noted: {fact}")
+        return 0
+    if len(notes) >= NOTES_MAX:
+        out(f"error: {len(notes)} notes is the limit. `--forget` one that is outdated or merge two, then retry.")
+        return 2
+    write_notes(root, notes + [fact])
+    out(f"✔ Noted ({len(notes) + 1}/{NOTES_MAX}) in {map_workspace.NOTES_FILE}: {fact}")
+    if len(fact) > LONG_ENTRY:
+        out(f"⚠ {len(fact)} chars: keep notes under {LONG_ENTRY} (telegraph style, `path:Symbol` over prose).")
+    return 0
+
+
+def cmd_forget(root, text):
+    notes = map_workspace.read_notes(root)
+    gone = [n for n in notes if text and text.lower() in n.lower()]
+    if len(gone) != 1:
+        out(f"error: {len(gone)} notes contain `{text}`; give text that matches exactly one."
+            + "".join(f"\n  - {n}" for n in gone[:5]))
+        return 2
+    write_notes(root, [n for n in notes if n is not gone[0]])
+    out(f"✔ Forgot: {gone[0]}")
+    return 0
+
+
+_NOTE_PATH = re.compile(r"(?<![\w/.])((?:[\w.-]+/)*[\w-]+\.[A-Za-z]{1,5})(?=[:\s,;)]|$)")
+
+
+def print_notes(root):
+    """Project notes, each one whose file no longer exists marked stale."""
+    notes = map_workspace.read_notes(root)
+    if not notes:
+        return
+    base = Path(root).resolve()
+    lines = []
+    for n in notes:
+        gone = [p for p in _NOTE_PATH.findall(n) if "/" in p and not (base / p).exists()]
+        lines.append(f"- {n}" + (f"  ⚠ stale? missing: {', '.join(gone)}" if gone else ""))
+    out(f"## Project notes ({len(notes)})\n" + "\n".join(lines) + "\n")
+
+
 def cmd_status(root, full=False):
     header, sections, path = read_state(root)
+    print_notes(root)
     if header is None:
         out(f"No {STATE_FILE} found in {path.parent}. Nothing to restore.")
         return 1
@@ -525,28 +591,7 @@ def verify_file(path):
 # --------------------------------------------------------------------------- #
 # Self-review of the diff: what to fix or mention before answering
 # --------------------------------------------------------------------------- #
-_JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
-REVIEW_FLAGS = [  # (regex, message, extensions or None for every text file)
-    (re.compile(r"^(<{7}|>{7})( |$)|^={7}$"), "merge conflict marker", None),
-    (re.compile(r"\bbreakpoint\(\)|\bpdb\.set_trace\(|^\s*import i?pdb\b"), "debugger left in", {".py", ".pyw"}),
-    (re.compile(r"(^|[;{}\s])debugger\s*;?\s*$"), "debugger left in", _JS),
-    (re.compile(r"\bconsole\.log\("), "console.log left in? (fine if intended)", _JS),
-    (re.compile(r"\bdbg!\("), "dbg! left in", {".rs"}),
-    (re.compile(r"\b(binding\.pry|byebug)\b"), "debugger left in", {".rb"}),
-    (re.compile(r"\bvar_dump\(|\bdd\("), "debug dump left in", {".php"}),
-    (re.compile(r"^\s*except\s*:|except\s+(BaseException|Exception)\s*(as\s+\w+\s*)?:\s*pass\b"),
-     "error swallowed (bare except / except: pass)", {".py", ".pyw"}),
-    (re.compile(r"\bcatch\s*\([^)]*\)\s*\{\s*\}"), "error swallowed (empty catch)", _JS | {".java", ".kt", ".cs", ".php"}),
-    (re.compile(r"\b(it|describe|test)\.only\(|\b(fit|fdescribe)\("), "focused test left in (.only)", _JS),
-    # only in a comment: the word inside a string (a pattern, a message) is not a task left open
-    (re.compile(r"(#|//|/\*|<!--|^\s*\*|^\s*--)[^'\"]*\b(TODO|FIXME|XXX)\b"), "new TODO/FIXME", "code"),
-    (re.compile(r"(?i)\b(api[_-]?key|secret|passw(or)?d|token)\w*\s*[:=]\s*['\"][^'\"\s]{12,}['\"]"),
-     "possible hard-coded secret", None),
-]
 REVIEW_MAX = 10
-_STRING_LIT = re.compile(r"""(['"`])(?:\\.|(?!\1).)*\1""")
-RAW_TEXT_FLAGS = {"merge conflict marker", "possible hard-coded secret"}  # these need the strings
-REVIEW_TEXT_EXTS = VERIFY_CODE_EXTS | {".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env", ".sh", ".md"}
 
 
 def added_lines(root, targets):
@@ -580,32 +625,24 @@ def added_lines(root, targets):
     return out, new
 
 
-def _flag_applies(exts, ext):
-    if exts is None:
-        return ext in REVIEW_TEXT_EXTS or ext == ""
-    if exts == "code":
-        return ext in VERIFY_CODE_EXTS
-    return ext in exts
-
-
 def review_report(root, targets):
     """Red flags in the added lines, callers a signature change left behind, and suggestions
     grounded in the diff. Every line names a file and line, so it can be checked."""
     added, new_files = added_lines(root, targets)
-    flags, todo_count = [], 0
+    hits = []
     for rel, rows in added.items():
-        ext = Path(rel).suffix.lower()
+        if not rows:
+            continue
+        lines_now = (map_workspace.read_text(root / rel) or "").splitlines()
+        is_test = map_workspace.is_test_path(rel)
         for n, text in sorted(rows.items()):
-            code = _STRING_LIT.sub("''", text) if ext in VERIFY_CODE_EXTS else text
-            for pat, msg, exts in REVIEW_FLAGS:
-                if _flag_applies(exts, ext) and pat.search(text if msg in RAW_TEXT_FLAGS else code):
-                    todo_count += msg == "new TODO/FIXME"
-                    shown = text.strip()
-                    shown = shown if len(shown) <= 70 else shown[:69] + "…"
-                    if msg == "possible hard-coded secret":
-                        shown = re.sub(r"(['\"])[^'\"]{4}([^'\"]*)\1", r"\1****\1", shown)
-                    flags.append(f"  ⚠ {rel}:L{n} {msg}: `{shown}`")
-                    break
+            found = review.check_line(rel, n, text, lines_now, is_test)
+            if found:
+                hits.append((review.ORDER.index(found[0]), rel, n, text, *found))
+    hits.sort(key=lambda h: h[:3])
+    flags = [review.format_hit(rel, n, text, cat, msg) for _, rel, n, text, cat, msg in hits]
+    counts = {c: sum(h[4] == c for h in hits) for c in review.ORDER}
+    todo_count = sum(h[5] == review.TODO_MESSAGE for h in hits)
     code = [t for t in added if Path(t).suffix.lower() in VERIFY_CODE_EXTS and (root / t).is_file()]
     notes, suggestions = [], []
     if code:
@@ -665,7 +702,10 @@ def review_report(root, targets):
     lines = []
     problems = flags + notes
     if problems:
-        lines.append(f"Review of your diff ({total} added line(s)): fix each ⚠, or say in your answer why it stays.")
+        found = ", ".join([f"{counts[c]} {c}" for c in review.ORDER if counts[c]] +
+                          ([f"{len(notes)} signature"] if notes else []))
+        lines.append(f"Review of your diff ({total} added line(s); {found}): fix each ⚠, "
+                     "or say in your answer why it stays.")
         lines += problems[:REVIEW_MAX]
         if len(problems) > REVIEW_MAX:
             lines.append(f"  … +{len(problems) - REVIEW_MAX} more")
@@ -780,6 +820,9 @@ def main(argv=None):
     mode.add_argument("--status", action="store_true", help="Print current state")
     mode.add_argument("--verify", action="store_true", help="Validate modified files")
     mode.add_argument("--clean", action="store_true", help="Delete the state file")
+    mode.add_argument("--learn", metavar="FACT",
+                      help=f"Add a durable project note to {map_workspace.NOTES_FILE} (flow, invariant, why)")
+    mode.add_argument("--forget", metavar="TEXT", help="Remove the one project note containing TEXT")
     parser.add_argument("--full", action="store_true", help="With --status: include archived steps")
 
     parser.add_argument("--done", help="Step just completed")
@@ -807,7 +850,7 @@ def main(argv=None):
         out(f"error: '{args.path}' is not a directory")
         return 2
 
-    for name in ("init", "done", "next", "active", "note"):
+    for name in ("init", "done", "next", "active", "note", "learn", "forget"):
         setattr(args, name, one_line(getattr(args, name)))
     log_root = map_workspace.project_root(root, fallback=root)
     for action in ("init", "update", "status", "clean"):
@@ -818,6 +861,10 @@ def main(argv=None):
             out("error: objective must not be empty")
             return 2
         return cmd_init(root, args.init, args.force)
+    if args.learn is not None:
+        return cmd_learn(root, args.learn)
+    if args.forget is not None:
+        return cmd_forget(root, args.forget)
     if args.update:
         return cmd_update(root, args.done, args.next, args.files, args.note, args.active)
     if args.status:

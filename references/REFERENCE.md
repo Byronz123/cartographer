@@ -11,9 +11,11 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 | Whole-repo overview | `map_workspace.py` (`--path sub/`, `--depth 2`, `--max-chars 25000`) |
 | Read lines / a symbol | `surgical_read.py --file F --start A --end B` / `--symbol Name` |
 | Who depends on a file | `map_workspace.py --impact F` |
-| Every use of a function | `map_workspace.py --refs Invoice.total` |
+| Every use of a function, with its caller | `map_workspace.py --refs Invoice.total` |
 | Work in progress | `map_workspace.py --changed [REF]` |
 | Memory (long tasks) | `checkpoint_manager.py --status / --init / --update / --clean` |
+| Project notes (kept) | `checkpoint_manager.py --learn "<fact>"` / `--forget "<text>"` |
+| Audit existing code | `review.py [path] [--only security\|slop\|leftover] [--tests]` |
 | Done? | `checkpoint_manager.py --verify` → then its `Next:` commands |
 
 ## Reading code: `surgical_read.py`
@@ -21,19 +23,38 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 - Output: `Showing Lines 115-173 of 1,450 total lines`; target lines `120 | …`, ±5 context `115 : …` (`--context N`).
   A read that hits `--max-lines` (default 400) says where to continue. Several reads may go in one shell call.
 - **Calls into project code.** Every read ends with the project functions and classes the shown code calls: file, `[La-b]`, signature, first docstring line.
-  - `self.x()` resolves inside the class; `module.x()` only to the file named `module`; `obj.x()` only to a single definition in the same file.
-  - Built-in type methods (`append`, `map`, …) are never listed. An ambiguous name shows how many definitions exist; `--find` it.
-  - `--no-calls` turns the list off.
+  - Resolved on evidence only: `self.x()` inside the class; `obj.x()` when `obj` has a known project type (`obj = Repo()`, `obj: Repo`, `self.repo = Repo()`, `new Repo()`, a Go receiver or parameter); `module.x()` when that module is really imported (`json.dumps` stays the standard library); a plain `x()` from this file, its Go package, a named import, the files it imports, or a single definition.
+  - Never listed: built-in type methods (`append`, `map`, …) on unknown objects, parameters and local variables that hold functions, declarations, and test files (from non-test code). An ambiguous name shows how many definitions exist; `--find` it.
+- **Called by** (`--symbol` reads). The callers of what you read: each use in this file and in the files that import it (Go: its package), as the enclosing function with `[La-b]` and the line numbers. Import lines are not calls; test files are folded into one `tests:` line. "Nobody" means an entry point, a framework hook or a dynamic call: `--refs` searches everywhere.
+  - `--no-calls` turns both lists off.
 - **Big classes.** `--symbol` on a class over 150 lines prints its head, class-level lines and one line per member with `[La-b]`. Read the member with `--symbol Class.method`, or everything with `--full`.
 
 ## `--verify` in detail
 
 - **Syntax**, with the language's own parser: Python, JSON/ipynb, TOML, JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`). A missing tool is reported, never faked.
 - **Review of your diff** (added lines vs `HEAD`; new files whole). `--no-review` turns it off.
-  - Red flags: debugger or `console.log` leftovers, swallowed errors, `.only` tests, conflict markers, hard-coded secrets (masked), new TODO/FIXME comments.
+  - Same rules as `review.py` (below), on the added lines only, security first.
   - Changed signatures: a declaration that existed in `HEAD` and changed lists its uses in files you did not touch.
   - Suggestions (≤3) grounded in the diff, for the agent to offer: untested file, tests not updated, new TODOs.
 - **Laws line**: see below. **Next:** the project's own test, lint and build commands.
+
+## Clean, secure code: `review.py`
+
+One line of evidence per hit; a hit is a lead to read, not a verdict. `review.py [path]` audits existing code (tests skipped unless `--tests`; exit 1 on a security hit). `--verify` runs the same rules on your diff.
+
+- **security:** SQL built by interpolation or concatenation (Python, JS/TS, Go `Sprintf`, Ruby `#{}`, PHP `$var`); shell commands from strings (`shell=True`, `os.system`, `exec` with `${}`, `sh -c`); `eval`/`exec`/`new Function`; `pickle`/`marshal`, `yaml.load` without SafeLoader, PHP `unserialize`; TLS checks off; JWT signature not checked; passwords with fast hashes; `random`/`Math.random` for secrets; CORS `*`; debug on; unescaped HTML; file paths and URLs from request input (path traversal, SSRF); `chmod 777`; `tempfile.mktemp`; secrets in logs; hard-coded keys, tokens, private keys, passwords in URLs (all masked). Code rules skip test files; secret rules never do.
+- **slop:** comments that repeat the next line or narrate the change ("Added:", "Now we…"), placeholders ("rest of the code unchanged"), commented-out code, emoji in comments, docstrings that repeat the function name. Indented examples in doc comments and comments next to prose are left alone.
+- **leftover:** debuggers, `console.log`, `dbg!`, swallowed errors (bare `except`, empty `catch`, empty `if err != nil {}`), `.only` tests, conflict markers, new TODO/FIXME.
+
+What the rules can't see, the agent checks by reading: authorization on every route, input validation at the edge, error messages that leak internals, rate limits on login and reset.
+
+## Project notes: `--learn`
+
+`.cartographer_notes.md` keeps facts a later session needs and the code can't show: the request flow (`api/routes.py:create_order → services/orders.py:place`), invariants (prices in integer cents), why a strange choice stays. One line each, at most 40; commit it.
+
+- `--status` prints them first and marks a note whose file is gone as `⚠ stale?`.
+- `--query` prints the notes that share a word with the query; the full map prints all of them.
+- `--forget "<text>"` removes the one note containing the text. Prefer a note to a new doc file or a long comment.
 
 ## Before saying "done"
 
@@ -41,9 +62,9 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 2. Files over 120 lines read only surgically?
 3. `--impact`/`--refs` run if a signature, export or name changed?
 4. Long task: state file up to date?
-5. `--verify` passed, every `⚠` fixed or explained, `Next:` checks run (or why not)?
+5. `--verify` passed, every `⚠` fixed or explained (security and slop first), `Next:` checks run (or why not)?
 6. Plan written from code actually read; answer keeps the root cause and every failure, ends with grounded suggestions?
-7. State file present: asked whether to keep it?
+7. State file present: asked whether to keep it? Lasting facts saved with `--learn`?
 
 ## Map output, section by section
 

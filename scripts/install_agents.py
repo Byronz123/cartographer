@@ -42,16 +42,21 @@ yields only to the user's explicit request (say which). Full rules: `{skill}/SKI
    `map_workspace.py --query "<task words>"` or `--find Name`. Not in the map ≠ not in the code:
    `--find`/`--refs` before calling anything missing.
 2. **Surgical reads.** Files over 120 lines only by range: `surgical_read.py --file F --start A
-   --end B` or `--symbol C.m`. Read the full range you edit.
+   --end B` or `--symbol C.m`. Read the full range you edit and its `# Called by` callers.
 3. **Impact.** Before changing a signature, export or name: `map_workspace.py --impact F` or
    `--refs Name`; fix EVERY caller.
 4. **Plan** before the first edit, ≤3 lines from code you read: where `path:La-b`, why (root
-   cause), what breaks.
+   cause traced to its source), what breaks (callers, tests, edge cases). Unsure: read or run, never guess.
 5. **Memory** (more than 5 steps or 3+ files, or after compaction): `checkpoint_manager.py --status`
    first, else `--init`; after each step `--update --done X --next Y`, one telegraphic line.
-6. **Done only after** `checkpoint_manager.py --verify` passes; fix or explain each `⚠`; run its
-   `Next:` checks. Errors: first root-cause lines only.
-7. **Answer short, not shallow:** result, `path:La-b`, root cause and why the fix works, checks,
+   Facts a later session needs (flow, invariant, why): `--learn "<1 line>"`, never unasked docs.
+6. **Done only after** `checkpoint_manager.py --verify` passes; fix or explain each `⚠` (security,
+   slop); run its `Next:` checks. Errors: first root-cause lines only.
+7. **Clean, secure code.** Clear names, simplest working code. NEVER comments that repeat the code,
+   narrate the change, stand in for code or comment it out. Backend: query parameters, never SQL or
+   shell from strings; validate input; authorize every endpoint; secrets from env; bcrypt/argon2.
+   Cleanup or hardening: `review.py [path]` first.
+8. **Answer short, not shallow:** result, `path:La-b`, root cause and why the fix works, checks,
    failures, risks; drop only padding (recap, pasted code, full logs). End with ≤3 code-grounded suggestions; offer, never do unasked."""
 
 # name -> (relative path, kind, detection paths). kind: "block" = managed block inside a

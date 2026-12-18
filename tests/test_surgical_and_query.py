@@ -191,6 +191,19 @@ class TestQuery(TempProject):
         self.assertIn("No file matched query", out)
         self.assertIn("## Tree", out)
 
+    def test_index_files_hyphenated_names_and_declarations(self):
+        self.assertIn("regexp", map_workspace.path_terms("src/router/reg-exp-router/router.ts"))
+        terms = map_workspace.path_terms("src/middleware/cors/index.ts")
+        self.assertEqual(terms.count("cors"), 2 * terms.count("middleware"))  # the folder names the file
+        self.write("src/middleware/cors/index.ts", "export const cors = (origin: string) => origin\n")
+        self.write("src/utils/headers.ts", "export const setHeader = (name: string) => name\n")
+        self.write("lib/hooks.js", "function runHooks(list) {\n  return list\n}\nmodule.exports = { runHooks }\n")
+        self.write("types/hooks.d.ts", "export declare function runHooks(list: unknown[]): unknown[]\n")
+        ranked, _ = map_workspace.rank_files(map_workspace.scan(self.root, 99)[3], "cors middleware", 3)
+        self.assertEqual(ranked[0][0], "src/middleware/cors/index.ts")
+        ranked, _ = map_workspace.rank_files(map_workspace.scan(self.root, 99)[3], "run hooks", 3)
+        self.assertEqual(ranked[0][0], "lib/hooks.js")  # the implementation, not its .d.ts
+
     def test_empty_query_rejected(self):
         code, _, err = run_main(map_workspace, ["--path", str(self.root), "--query", "  "])
         self.assertEqual(code, 2)
@@ -270,6 +283,7 @@ class TestSurgicalRead(TempProject):
         self.assertIn("binary", out)
 
     def calls_project(self):
+        self.write("pyproject.toml", "[project]\nname = 'app'\n")
         self.write("app/errors.py", "class ParseError(Exception):\n    \"\"\"Bad input.\"\"\"\n")
         self.write("app/util.py", "def clean(text):\n    \"\"\"Strip and lower.\"\"\"\n    return text.strip().lower()\n\n"
                    "def append(x):\n    return x\n")
@@ -319,9 +333,101 @@ class TestSurgicalRead(TempProject):
                    "  return [fetchUser(id)].map(String);\n"
                    "}\n")
         _, out, _ = run_main(surgical_read, ["--file", str(self.root / "web/view.js"), "--symbol", "show"])
-        calls = out.split("# Calls into project code", 1)[1]
+        calls = out.split("# Calls into project code", 1)[1].split("# Called by", 1)[0]
         self.assertIn("web/api.js [L1-3]", calls)
         self.assertNotIn("map", calls)
+
+    def calls_of(self, rel, symbol):
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / rel), "--symbol", symbol])
+        calls = out.split("# Calls into project code", 1)[1] if "# Calls into project code" in out else ""
+        return calls.split("# Called by", 1)[0].replace(self.root.as_posix() + "/", "")
+
+    def called_by(self, rel, symbol):
+        _, out, _ = run_main(surgical_read, ["--file", str(self.root / rel), "--symbol", symbol])
+        return out.split("# Called by", 1)[1].replace(self.root.as_posix() + "/", "")
+
+    def test_called_by_lists_enclosing_callers_and_groups_tests(self):
+        self.write("pyproject.toml", "[project]\nname = 'shop'\n")
+        self.write("app/billing.py", "def tax(x):\n    return x * 2\n\n\ndef total(x):\n    return x + tax(x)\n")
+        self.write("app/api.py", "from app.billing import tax\n\n\ndef quote(x):\n    return tax(x)\n\n\nRATE = tax(1)\n")
+        self.write("app/other.py", "def tax(x):\n    return 0\n\n\ndef use():\n    return tax(1)\n")
+        self.write("tests/test_billing.py", "from app.billing import tax\n\n\ndef test_tax():\n    assert tax(1) == 2\n")
+        called = self.called_by("app/billing.py", "tax")
+        self.assertIn("#   total [L5-6] → this file L6\n", called)
+        self.assertIn("#   quote [L4-5] → app/api.py L5\n", called)
+        self.assertIn("#   outside any mapped definition → app/api.py L8\n", called)
+        self.assertIn("#   tests: tests/test_billing.py", called)
+        self.assertNotIn("other.py", called)  # never imports billing: its own tax
+        self.assertNotIn("api.py L1", called)  # an import is not a call
+        self.assertIn("nobody in this file or its importers", self.called_by("app/api.py", "quote"))
+
+
+    def test_calls_resolved_by_type_import_and_alias(self):
+        self.write("pyproject.toml", "[project]\nname = 'shop'\n")
+        for name in ("orders", "invoices"):
+            cls = name.title()[:-1]
+            self.write(f"app/{name}.py", f"class {cls}Repo:\n    def save(self, x):\n        return x\n\n"
+                                         f"def build(x):\n    return x\n")
+        self.write("app/service.py",
+                   "import app.invoices as inv\n"
+                   "from app.orders import OrderRepo, build\n\n"
+                   "class Service:\n"
+                   "    def __init__(self):\n"
+                   "        self.repo = OrderRepo()\n\n"
+                   "    def place(self, item, other: OrderRepo):\n"
+                   "        local = OrderRepo()\n"
+                   "        local.save(item)\n"
+                   "        self.repo.save(item)\n"
+                   "        other.save(item)\n"
+                   "        inv.build(item)\n"
+                   "        unknown.save(item)\n"
+                   "        return build(item)\n")
+        calls = self.calls_of("app/service.py", "Service.place")
+        self.assertIn("OrderRepo.save → app/orders.py [L2-3]", calls)  # typed receivers
+        self.assertNotIn("InvoiceRepo.save", calls)
+        self.assertIn("build → app/invoices.py [L5-6]", calls)  # inv.build: module alias
+        self.assertIn("build → app/orders.py [L5-6]", calls)  # build(...): the imported one
+        self.assertNotIn("definitions", calls)
+        self.assertEqual(calls.count("OrderRepo.save"), 1)
+
+    def test_plain_call_picks_the_imported_definition(self):
+        self.write("setup.py", "")
+        for name in ("a", "b"):
+            self.write(f"pkg/{name}.py", "def helper(x):\n    return x\n")
+        self.write("pkg/main.py", "from pkg.b import helper\n\ndef run(x):\n    return helper(x)\n")
+        calls = self.calls_of("pkg/main.py", "run")
+        self.assertIn("helper → pkg/b.py [L1-2]", calls)
+
+    def test_go_receiver_and_same_package(self):
+        self.write("go.mod", "module example.com/shop\n\ngo 1.22\n")
+        self.write("store/store.go", "package store\n\ntype Store struct {\n\tn int\n}\n\n"
+                                     "func (s *Store) Save(x int) int {\n\treturn s.check(x)\n}\n\n"
+                                     "func (s *Store) check(x int) int {\n\treturn clamp(x)\n}\n")
+        self.write("store/util.go", "package store\n\nfunc clamp(x int) int {\n\treturn x\n}\n")
+        self.write("cache/cache.go", "package cache\n\ntype Cache struct{}\n\n"
+                                     "func (c *Cache) check(x int) int {\n\treturn x\n}\n\n"
+                                     "func clamp(x int) int {\n\treturn x\n}\n")
+        calls = self.calls_of("store/store.go", "Save")
+        self.assertIn("check → this file [L11-13]", calls)
+        calls = self.calls_of("store/store.go", "check")
+        self.assertIn("clamp → store/util.go [L3-5]", calls)
+
+    def test_typescript_new_and_constructor_property(self):
+        self.write("package.json", "{}")
+        self.write("src/repo.ts", "export class UserRepo {\n  find(id: string) {\n    return id;\n  }\n}\n"
+                                  "export class CacheRepo {\n  find(id: string) {\n    return id;\n  }\n}\n")
+        self.write("src/svc.ts", "import { UserRepo } from './repo';\n"
+                                 "export class Svc {\n"
+                                 "  constructor(private users: UserRepo) {}\n"
+                                 "  get(id: string) {\n"
+                                 "    const r = new UserRepo();\n"
+                                 "    r.find(id);\n"
+                                 "    return this.users.find(id);\n"
+                                 "  }\n"
+                                 "}\n")
+        calls = self.calls_of("src/svc.ts", "Svc.get")
+        self.assertIn("UserRepo.find → src/repo.ts [L2-4]", calls)
+        self.assertNotIn("CacheRepo", calls)
 
     def big_class(self):
         body = ["class Big:", '    """A big class."""', "    LIMIT = 3", ""]
