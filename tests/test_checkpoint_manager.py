@@ -5,6 +5,8 @@ import unittest
 
 from helpers import HAS_GIT, TempProject, checkpoint_manager, run_main
 
+import map_workspace
+
 STATE = ".cartographer_state.md"
 
 
@@ -188,6 +190,37 @@ class TestVerify(CheckpointCase):
             self.assertIn("git not available", out)
 
 
+class TestProjectNotes(CheckpointCase):
+    def test_learn_forget_status_and_map(self):
+        self.write("app/orders.py", "def place_order():\n    pass\n")
+        code, out, _ = self.cm("--learn", "order flow: app/orders.py:place_order → app/db.py:insert")
+        self.assertEqual(code, 0)
+        self.assertIn("Noted (1/40)", out)
+        self.assertIn("Already noted", self.cm("--learn", "ORDER flow: app/orders.py:place_order → app/db.py:insert")[1])
+        self.cm("--learn", "prices are integer cents, never float")
+        code, out, _ = self.cm("--status")
+        self.assertEqual(code, 1)  # no task state, but the notes are still shown
+        self.assertIn("## Project notes (2)", out)
+        self.assertIn("⚠ stale? missing: app/db.py", out)
+        self.assertNotIn("missing: app/orders.py", out)
+        _, mapped, _ = run_main(map_workspace, ["--path", str(self.root), "--query", "place order"])
+        self.assertIn("## Project Notes (matching)", mapped)
+        self.assertIn("order flow", mapped)
+        self.assertNotIn("integer cents", mapped)
+        self.assertNotIn(".cartographer_notes.md`", mapped.split("## Project Notes")[0])  # never ranked as a file
+        self.assertEqual(self.cm("--forget", "o")[0], 2)  # matches both: refuse
+        self.assertIn("Forgot: prices", self.cm("--forget", "cents")[1])
+        self.cm("--forget", "order flow")
+        self.assertFalse((self.root / ".cartographer_notes.md").exists())
+
+    def test_note_limit(self):
+        for i in range(40):
+            self.cm("--learn", f"fact {i}")
+        code, out, _ = self.cm("--learn", "one more")
+        self.assertEqual(code, 2)
+        self.assertIn("40 notes is the limit", out)
+
+
 @unittest.skipUnless(HAS_GIT, "git not installed")
 class TestReview(CheckpointCase):
     def base(self):
@@ -208,7 +241,7 @@ class TestReview(CheckpointCase):
         self.assertIn("app/calc.py:L2 new TODO/FIXME", out)
         self.assertIn("app/calc.py:L3 debugger left in", out)
         self.assertIn("app/calc.py:L6 error swallowed", out)
-        self.assertIn("app/calc.py:L9 possible hard-coded secret", out)
+        self.assertIn("app/calc.py:L9 security: possible hard-coded secret", out)
         self.assertNotIn("abcdef1234567890", out)  # the secret itself is never printed
         self.assertIn("`total` [L1] signature line changed; uses in unchanged files: app/report.py:L1", out)
         self.assertIn("Suggestions to offer the user", out)

@@ -33,7 +33,12 @@ pub const DEFAULT_IGNORES: &[&str] = &[
     "bower_components",
     ".parcel-cache",
 ];
-pub const IGNORED_FILES: &[&str] = &[".cartographer_state.md", ".DS_Store", "Thumbs.db"];
+pub const IGNORED_FILES: &[&str] = &[
+    ".cartographer_state.md",
+    ".cartographer_notes.md",
+    ".DS_Store",
+    "Thumbs.db",
+];
 pub const BINARY_EXT: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".pdf", ".zip", ".tar", ".gz", ".7z",
     ".rar", ".exe", ".dll", ".so", ".dylib", ".bin", ".pyc", ".pyo", ".class", ".jar", ".woff",

@@ -52,7 +52,8 @@ DEFAULT_IGNORES = {
     ".tox", ".cache", "coverage", ".turbo", "target", ".svelte-kit", ".nuxt",
     ".gradle", ".terraform", "vendor", "bower_components", ".parcel-cache",
 }
-IGNORED_FILES = {".cartographer_state.md", ".DS_Store", "Thumbs.db"}
+NOTES_FILE = ".cartographer_notes.md"  # durable project facts, written with checkpoint_manager --learn
+IGNORED_FILES = {".cartographer_state.md", NOTES_FILE, ".DS_Store", "Thumbs.db"}
 BINARY_EXT = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".pdf", ".zip",
     ".tar", ".gz", ".7z", ".rar", ".exe", ".dll", ".so", ".dylib", ".bin",
@@ -2221,6 +2222,18 @@ def skeleton_blocks(infos, files, survey=False, cap=MAX_SYMBOLS_PER_FILE):
     return manifests, blocks, test_lines
 
 
+def read_notes(root):
+    """Project notes: one fact per `- ` line of .cartographer_notes.md."""
+    text = read_text(Path(root) / NOTES_FILE) or ""
+    return [line[2:].strip() for line in text.splitlines() if line.startswith("- ") and line[2:].strip()]
+
+
+def notes_for(notes, terms):
+    """Notes sharing a word stem with the query terms, in file order."""
+    stems = {_stem(t) for t in terms}
+    return [n for n in notes if stems & {_stem(t) for t in tokenize(n)}]
+
+
 def build_report(root, depth, max_chars, engine="auto"):
     root, entries, stats, infos, engine_label = scan(root, depth, engine)
     graph = build_graph(infos, root)
@@ -2242,6 +2255,9 @@ def build_report(root, depth, max_chars, engine="auto"):
         f"**File types:** {lang_line}",
     ]
     middle = [""]
+    notes = read_notes(root)
+    if notes:
+        middle += [f"## Project Notes (`{NOTES_FILE}`)", ""] + [f"- {n}" for n in notes] + [""]
     if entries_found:
         middle += ["## Entry Points", ""] + [f"- {e}" for e in entries_found[:MAX_LIST]] + [""]
     signal_lines = []
@@ -2697,6 +2713,9 @@ def build_query_report(root, depth, max_chars, query, top, engine="auto"):
     if data_only:
         parts += [f"Also matched by file name only (data, no symbols): {short_list(data_only, 5)}", ""]
     # No entry points or layout here: the full map has them; a query is about the files above.
+    notes = notes_for(read_notes(root), terms)
+    if notes:
+        parts += ["## Project Notes (matching)", ""] + [f"- {n}" for n in notes[:5]] + [""]
     if checks:
         parts += ["## Suggested Checks", "", "- " + "; ".join(f"`{c}`" for c in checks), ""]
     parts.append("> Read code with `surgical_read.py --file <path> --start <L> --end <L>` "

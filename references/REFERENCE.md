@@ -14,6 +14,8 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 | Every use of a function | `map_workspace.py --refs Invoice.total` |
 | Work in progress | `map_workspace.py --changed [REF]` |
 | Memory (long tasks) | `checkpoint_manager.py --status / --init / --update / --clean` |
+| Project notes (kept) | `checkpoint_manager.py --learn "<fact>"` / `--forget "<text>"` |
+| Audit existing code | `review.py [path] [--only security\|slop\|leftover] [--tests]` |
 | Done? | `checkpoint_manager.py --verify` → then its `Next:` commands |
 
 ## Reading code: `surgical_read.py`
@@ -30,10 +32,28 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 
 - **Syntax**, with the language's own parser: Python, JSON/ipynb, TOML, JS (`node --check`), PHP (`php -l`), Ruby (`ruby -c`), shell (`bash -n`), Go (`gofmt -e`). A missing tool is reported, never faked.
 - **Review of your diff** (added lines vs `HEAD`; new files whole). `--no-review` turns it off.
-  - Red flags: debugger or `console.log` leftovers, swallowed errors, `.only` tests, conflict markers, hard-coded secrets (masked), new TODO/FIXME comments.
+  - Same rules as `review.py` (below), on the added lines only, security first.
   - Changed signatures: a declaration that existed in `HEAD` and changed lists its uses in files you did not touch.
   - Suggestions (≤3) grounded in the diff, for the agent to offer: untested file, tests not updated, new TODOs.
 - **Laws line**: see below. **Next:** the project's own test, lint and build commands.
+
+## Clean, secure code: `review.py`
+
+One line of evidence per hit; a hit is a lead to read, not a verdict. `review.py [path]` audits existing code (tests skipped unless `--tests`; exit 1 on a security hit). `--verify` runs the same rules on your diff.
+
+- **security:** SQL built by interpolation or concatenation (Python, JS/TS, Go `Sprintf`, Ruby `#{}`, PHP `$var`); shell commands from strings (`shell=True`, `os.system`, `exec` with `${}`, `sh -c`); `eval`/`exec`/`new Function`; `pickle`/`marshal`, `yaml.load` without SafeLoader, PHP `unserialize`; TLS checks off; JWT signature not checked; passwords with fast hashes; `random`/`Math.random` for secrets; CORS `*`; debug on; unescaped HTML; file paths and URLs from request input (path traversal, SSRF); `chmod 777`; `tempfile.mktemp`; secrets in logs; hard-coded keys, tokens, private keys, passwords in URLs (all masked). Code rules skip test files; secret rules never do.
+- **slop:** comments that repeat the next line or narrate the change ("Added:", "Now we…"), placeholders ("rest of the code unchanged"), commented-out code, emoji in comments, docstrings that repeat the function name. Indented examples in doc comments and comments next to prose are left alone.
+- **leftover:** debuggers, `console.log`, `dbg!`, swallowed errors (bare `except`, empty `catch`, empty `if err != nil {}`), `.only` tests, conflict markers, new TODO/FIXME.
+
+What the rules can't see, the agent checks by reading: authorization on every route, input validation at the edge, error messages that leak internals, rate limits on login and reset.
+
+## Project notes: `--learn`
+
+`.cartographer_notes.md` keeps facts a later session needs and the code can't show: the request flow (`api/routes.py:create_order → services/orders.py:place`), invariants (prices in integer cents), why a strange choice stays. One line each, at most 40; commit it.
+
+- `--status` prints them first and marks a note whose file is gone as `⚠ stale?`.
+- `--query` prints the notes that share a word with the query; the full map prints all of them.
+- `--forget "<text>"` removes the one note containing the text. Prefer a note to a new doc file or a long comment.
 
 ## Before saying "done"
 
@@ -41,9 +61,9 @@ Load this file only when SKILL.md is not enough: an unfamiliar error, map tuning
 2. Files over 120 lines read only surgically?
 3. `--impact`/`--refs` run if a signature, export or name changed?
 4. Long task: state file up to date?
-5. `--verify` passed, every `⚠` fixed or explained, `Next:` checks run (or why not)?
+5. `--verify` passed, every `⚠` fixed or explained (security and slop first), `Next:` checks run (or why not)?
 6. Plan written from code actually read; answer keeps the root cause and every failure, ends with grounded suggestions?
-7. State file present: asked whether to keep it?
+7. State file present: asked whether to keep it? Lasting facts saved with `--learn`?
 
 ## Map output, section by section
 
